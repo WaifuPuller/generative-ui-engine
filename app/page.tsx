@@ -396,7 +396,11 @@ export default function Home() {
           message={statusMessage}
           source={genMeta?.source}
           attempts={genMeta?.attempts}
-          mode={datasetOrigin === "synthesis" ? "synthesis" : "upload"}
+          mode={
+            pipelineStage === "synthesizing" || datasetOrigin === "synthesis"
+              ? "synthesis"
+              : "upload"
+          }
         />
 
         {/* =========================================================
