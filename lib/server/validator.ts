@@ -296,6 +296,13 @@ export function validateDashboardSpec(
             widgetIndex: idx,
             field: "aggregation",
           });
+        } else if (effectiveAgg === "sum" && /^(average|avg)\b/i.test(widget.title.trim())) {
+          errors.push({
+            code: "TITLE_AGGREGATION_MISMATCH",
+            message: `MetricCardWidget at index ${idx} has title '${widget.title}' denoting an average, but specifies aggregation 'sum'. Use aggregation 'avg' or adjust the title.`,
+            widgetIndex: idx,
+            field: "aggregation",
+          });
         }
         break;
       }

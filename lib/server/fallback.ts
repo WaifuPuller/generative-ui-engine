@@ -40,15 +40,18 @@ export function generateDeterministicFallback(
 
   const candidateWidgets: WidgetSpec[] = [];
 
-  // 1. Primary Metric Card (Sum of first numeric column, or Count of first column)
+  // 1. Primary Metric Card (Sum/Avg of first numeric column, or Count of first column)
   if (numericCols.length > 0) {
     const primaryNum = numericCols[0];
+    const isRateOrPercentage = /rate|percent|percentage|avg|average|ratio|margin|conversion|churn/i.test(primaryNum);
+    const agg = isRateOrPercentage ? "avg" : "sum";
+    const titlePrefix = isRateOrPercentage ? "Average" : "Total";
     candidateWidgets.push({
       type: "metric_card",
-      title: `Total ${formatColumnLabel(primaryNum)}`,
-      reasoning: `High-level summary metric tracking aggregate sum of ${primaryNum}.`,
+      title: `${titlePrefix} ${formatColumnLabel(primaryNum)}`,
+      reasoning: `High-level summary metric tracking ${isRateOrPercentage ? "average" : "aggregate sum"} of ${primaryNum}.`,
       column: primaryNum,
-      aggregation: "sum",
+      aggregation: agg,
     });
   } else {
     const fallbackCol = analysis.columns[0];

@@ -1,12 +1,15 @@
 {
   "name": "generative-ui-engine",
-  "version": "0.1.0",
+  "version": "1.0.0",
+  "description": "AI-Powered Adaptive Analytics & Executive Dashboards with Gemini 3.5 structured outputs.",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "test:unit": "npx tsx scripts/test-aggregations.ts && npx tsx scripts/test-analyzer.ts && npx tsx scripts/test-validator-and-fallback.ts",
+    "test:e2e": "npx tsx scripts/test-phase6-e2e.ts"
   },
   "dependencies": {
     "@google/genai": "^2.16.0",

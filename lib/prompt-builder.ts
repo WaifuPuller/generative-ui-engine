@@ -38,8 +38,13 @@ ${samplePreview}
      * CRITICAL: 'aggregation' MUST NOT be omitted for metric_card. For example: { "type": "metric_card", "title": "Total Revenue", "reasoning": "Executive revenue KPI", "column": "Revenue", "aggregation": "sum" }
    - "data_table": Requires 'title', 'reasoning', 'columns' (non-empty array of valid column names).
 3. COLUMN FIDELITY: Every column name referenced in any widget MUST EXACTLY match one of the available columns: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Do NOT invent, append, or modify column names.
-4. EXPLAINABILITY: Every widget MUST include a non-empty 1-sentence 'reasoning' explaining why this widget type and columns were chosen to fulfill the user's request.
-5. COHESION: Prefer a balanced executive layout, such as 1-2 Metric Cards for high-level KPIs, 1-2 Charts for trends and distribution, and 1 Data Table for auditability.`;
+4. SEMANTIC AGGREGATIONS & TITLE CONSISTENCY (CRITICAL):
+   - For columns representing rates, percentages, averages, ratios, margins, conversions, or churn (for example, column names containing 'rate', 'percent', 'percentage', 'avg', 'average', '%', 'ratio', 'margin', 'conversion', 'churn'), PREFER 'aggregation': "avg" rather than "sum" unless the user explicitly requests cumulative totals. Summing rate or percentage metrics across rows is mathematically invalid.
+   - Widget titles MUST accurately reflect the chosen aggregation (e.g. "Average Customer Churn Rate" for avg, "Total Revenue" for sum, "Maximum Active Users" for max).
+   - NEVER generate a title such as "Average X" if the aggregation is "sum".
+   - The title, aggregation, reasoning, and displayed value must remain semantically consistent.
+5. EXPLAINABILITY: Every widget MUST include a non-empty 1-sentence 'reasoning' explaining why this widget type and columns were chosen to fulfill the user's request.
+6. COHESION: Prefer a balanced executive layout, such as 1-2 Metric Cards for high-level KPIs, 1-2 Charts for trends and distribution, and 1 Data Table for auditability.`;
 }
 
 /**
@@ -86,6 +91,8 @@ ${columnDescriptions}
 4. For "bar_chart": 'x_column' MUST be categorical, 'y_column' MUST be numeric.
 5. For "pie_chart": 'column' MUST be categorical.
 6. For "metric_card": 'column' MUST be numeric (unless aggregation is 'count') AND 'aggregation' is MANDATORY (must be one of: "sum", "avg", "count", "max", "min"). You MUST include 'aggregation' on every metric_card (e.g. "aggregation": "sum").
+   * For rate, percentage, ratio, conversion, or churn columns, use 'aggregation': "avg".
+   * Titles must match aggregations (never write "Average X" with aggregation "sum").
 7. For "data_table": 'columns' MUST be a non-empty array of valid column names.
 8. Every widget MUST have a 'title' and 1-sentence 'reasoning'.
 9. Return between 1 and 5 widgets. Do NOT return more than 5 widgets.

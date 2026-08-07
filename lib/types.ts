@@ -72,6 +72,7 @@ export type ValidationErrorCode =
   | "UNKNOWN_COLUMN"
   | "INVALID_COLUMN_TYPE"
   | "INVALID_AGGREGATION"
+  | "TITLE_AGGREGATION_MISMATCH"
   | "EMPTY_COLUMNS_LIST";
 
 export interface ValidationError {
