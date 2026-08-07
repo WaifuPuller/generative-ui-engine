@@ -66,10 +66,15 @@ async function main() {
       question: "Which month had the highest revenue?",
       check: (result: any) => {
         assert(!!result.spec.groupBy, `Plan groups by a column (got '${result.spec.groupBy}')`);
-        assert(result.rows.length === 1, `Plan narrows to a single answer (${result.rows.length} row(s))`);
         assert(
           result.rows[0]?.label === topMonth[0],
           `Identifies the correct month (got '${result.rows[0]?.label}', expected '${topMonth[0]}')`
+        );
+        // The model sets 'sort' reliably but 'limit' only sometimes. Either shape is fine so
+        // long as the headline names the winner rather than reporting "N of N groups shown".
+        assert(
+          result.answer.startsWith(topMonth[0]),
+          `Answer leads with the winning month rather than a group count ("${result.answer}")`
         );
       },
     },

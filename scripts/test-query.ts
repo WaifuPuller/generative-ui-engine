@@ -3,6 +3,7 @@ import path from "path";
 import Papa from "papaparse";
 import { parseAndAnalyzeCSV } from "../lib/csv-analyzer";
 import { validateQuerySpec } from "../lib/server/query-validator";
+import { normalizeQuerySpec } from "../lib/server/query-normalizer";
 import { executeQuery } from "../lib/query-executor";
 import { QuerySpec } from "../lib/types";
 
@@ -140,6 +141,72 @@ const clampedLimit = validateQuerySpec(
   analysis
 );
 assert(clampedLimit.normalized?.limit === 100, "Excessive limit clamped to 100");
+
+// ---------------------------------------------------------------
+console.log("\n--- 1b. GROUP-BY RECOVERY ---");
+// ---------------------------------------------------------------
+// Weaker fallback models set scope="per_group" then omit groupBy. When the user named the
+// column in their question, recovering it is name matching rather than guesswork.
+const recovered = normalizeQuerySpec(
+  { intent: "x", metric: "Revenue", aggregation: "sum", scope: "per_group", sort: "desc" },
+  "Which Month had the highest Revenue?",
+  analysis
+);
+assert(recovered.spec.groupBy === "Month", `Recovers a groupBy the user named (got '${recovered.spec.groupBy}')`);
+assert(recovered.normalizations.length === 1, "Recovery is reported as a normalization");
+assert(
+  validateQuerySpec(recovered.spec, analysis).valid,
+  "Recovered spec then passes validation"
+);
+
+const catRecovered = normalizeQuerySpec(
+  { intent: "x", metric: "Revenue", aggregation: "avg", scope: "per_group" },
+  "average revenue by Category",
+  analysis
+);
+assert(catRecovered.spec.groupBy === "Category", "Recovers a categorical grouping column");
+
+assert(
+  normalizeQuerySpec(
+    { intent: "x", metric: "Revenue", aggregation: "sum", scope: "per_group" },
+    "which thing was biggest?",
+    analysis
+  ).spec.groupBy === undefined,
+  "Infers nothing when the question names no real column"
+);
+assert(
+  normalizeQuerySpec(
+    { intent: "x", metric: "Revenue", aggregation: "sum", scope: "per_group" },
+    "highest Revenue overall",
+    analysis
+  ).spec.groupBy === undefined,
+  "Never groups by the metric column itself"
+);
+assert(
+  normalizeQuerySpec(
+    { intent: "x", metric: "Revenue", aggregation: "sum", scope: "per_group" },
+    "break down by Profit",
+    analysis
+  ).spec.groupBy === undefined,
+  "Never groups by another numeric measure"
+);
+assert(
+  normalizeQuerySpec(
+    { intent: "x", metric: "Revenue", aggregation: "sum", scope: "overall" },
+    "total Revenue by Month",
+    analysis
+  ).normalizations.length === 0,
+  "Leaves an 'overall' query untouched"
+);
+assert(
+  normalizeQuerySpec(
+    { intent: "x", metric: "Revenue", aggregation: "sum", scope: "per_group", groupBy: "Region" },
+    "by Month",
+    analysis
+  ).spec.groupBy === "Region",
+  "Does not override a groupBy the model already supplied"
+);
+assert(normalizeQuerySpec(null, "x", analysis).normalizations.length === 0, "Null spec is safe");
 
 // ---------------------------------------------------------------
 console.log("\n--- 2. EXECUTION: SCALAR ANSWERS ---");

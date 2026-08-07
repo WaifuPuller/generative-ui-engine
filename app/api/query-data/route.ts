@@ -3,6 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import { buildQueryPrompt, buildQueryRetryPrompt } from "@/lib/prompt-builder";
 import { querySpecSchema } from "@/lib/query-schema";
 import { validateQuerySpec } from "@/lib/server/query-validator";
+import { normalizeQuerySpec } from "@/lib/server/query-normalizer";
 import { extractResponseText, generateWithFailover } from "@/lib/server/gemini-client";
 import { CSVAnalysisResult, QuerySpec, QueryValidationError } from "@/lib/types";
 
@@ -108,6 +109,16 @@ export async function POST(req: Request) {
     });
   }
 
+  // Deterministic repair before validation: recovers a groupBy the user named explicitly.
+  const firstNormalized = normalizeQuerySpec(firstPass, question, analysis);
+  if (firstNormalized.normalizations.length > 0) {
+    console.info(
+      "[QueryData API] Applied deterministic normalization(s):",
+      firstNormalized.normalizations.map((n) => n.reason)
+    );
+    firstPass = firstNormalized.spec;
+  }
+
   const firstValidation = validateQuerySpec(firstPass, analysis);
   if (firstValidation.valid && firstValidation.normalized) {
     return NextResponse.json<QueryDataResponse>({
@@ -159,6 +170,11 @@ export async function POST(req: Request) {
           ? retryPass.unsupportedReason.trim()
           : "This dataset doesn't contain the information needed to answer that question.",
     });
+  }
+
+  const retryNormalized = normalizeQuerySpec(retryPass, question, analysis);
+  if (retryNormalized.normalizations.length > 0) {
+    retryPass = retryNormalized.spec;
   }
 
   const retryValidation = validateQuerySpec(retryPass, analysis);
