@@ -1,4 +1,9 @@
 import { SyntheticDataset } from "../types";
+import {
+  DEFAULT_ROW_COUNT,
+  MAX_ALLOWED_ROWS,
+  MIN_ALLOWED_ROWS,
+} from "../request-spec";
 
 /**
  * Deterministic dataset synthesizer — the zero-crash guarantee extended to the no-file path.
@@ -85,7 +90,10 @@ function roundTo(value: number, decimals: number): string {
   return String(Math.round(value * factor) / factor);
 }
 
-export function generateDeterministicDataset(userPrompt: string): SyntheticDataset {
+export function generateDeterministicDataset(
+  userPrompt: string,
+  requestedRows?: number | null
+): SyntheticDataset {
   const prompt = userPrompt || "";
   const profile =
     DOMAIN_PROFILES.find((p) => p.keywords.test(prompt)) || GENERIC_PROFILE;
@@ -96,13 +104,25 @@ export function generateDeterministicDataset(userPrompt: string): SyntheticDatas
     ...profile.metrics.map((m) => ({ name: m.name, type: "numeric" as const })),
   ];
 
+  // Honour an explicitly requested row count; otherwise use the default.
+  const targetRows = Math.min(
+    Math.max(requestedRows && requestedRows > 0 ? requestedRows : DEFAULT_ROW_COUNT, MIN_ALLOWED_ROWS),
+    MAX_ALLOWED_ROWS
+  );
+
   const rows: string[][] = [];
-  const monthCount = 9;
+  let monthIndex = 0;
 
-  for (let monthIndex = 0; monthIndex < monthCount; monthIndex++) {
-    const month = `2025-${String(monthIndex + 1).padStart(2, "0")}`;
+  // Emit one row per (month, category) pair, stopping the moment the target is met so an
+  // exact request like "12 rows" yields exactly 12 rather than a multiple of the category count.
+  while (rows.length < targetRows) {
+    const year = 2025 + Math.floor(monthIndex / 12);
+    const month = `${year}-${String((monthIndex % 12) + 1).padStart(2, "0")}`;
 
-    profile.categories.forEach((category, categoryIndex) => {
+    for (let categoryIndex = 0; categoryIndex < profile.categories.length; categoryIndex++) {
+      if (rows.length >= targetRows) break;
+
+      const category = profile.categories[categoryIndex];
       const seed = monthIndex * 7 + categoryIndex * 3 + 1;
       const categoryWeight = 1 - categoryIndex * 0.14;
 
@@ -115,7 +135,9 @@ export function generateDeterministicDataset(userPrompt: string): SyntheticDatas
       });
 
       rows.push([month, category, ...values]);
-    });
+    }
+
+    monthIndex++;
   }
 
   return {

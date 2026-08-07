@@ -10,6 +10,7 @@ import { parseAndAnalyzeCSV } from "@/lib/csv-analyzer";
 import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
 import type { GenerateDashboardResponse } from "./api/generate-dashboard/route";
 import type { SynthesizeDatasetResponse } from "./api/synthesize-dataset/route";
+import { MAX_ALLOWED_ROWS } from "@/lib/request-spec";
 import {
   Sparkles,
   LayoutDashboard,
@@ -47,6 +48,7 @@ export default function Home() {
     datasetTitle: string;
     domain: string;
     source: "gemini" | "retry" | "fallback";
+    rowsClampedFrom?: number;
   } | null>(null);
 
   const dashboardRef = useRef<HTMLDivElement>(null);
@@ -163,6 +165,7 @@ export default function Home() {
           datasetTitle: synth.datasetTitle,
           domain: synth.domain,
           source: synth.source,
+          rowsClampedFrom: synth.rowsClampedFrom,
         });
       }
 
@@ -230,6 +233,31 @@ export default function Home() {
     setGenMeta(null);
     setDatasetOrigin(null);
     setSynthMeta(null);
+  };
+
+  // Download the active dataset as a .csv file. Works for both generated and uploaded data:
+  // a generated dataset is real CSV, so there is no reason to withhold it.
+  const handleDownloadDataset = () => {
+    if (!csvText) return;
+
+    const base =
+      datasetOrigin === "synthesis"
+        ? `generated-${(synthMeta?.datasetTitle || "dataset")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 60)}`
+        : (activeFileName || "dataset").replace(/\.csv$/i, "");
+
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${base || "dataset"}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Reset just the prompt/spec to create another dashboard on same dataset
@@ -340,9 +368,17 @@ export default function Home() {
               Step 2 (optional): Use your own data
             </h2>
             {activeFileName && (
-              <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Dataset Loaded
+              <span
+                className={`text-xs font-semibold flex items-center gap-1 ${
+                  datasetOrigin === "synthesis" ? "text-indigo-300" : "text-emerald-400"
+                }`}
+              >
+                {datasetOrigin === "synthesis" ? (
+                  <Sparkles className="w-3.5 h-3.5" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                {datasetOrigin === "synthesis" ? "Generated Dataset" : "Uploaded Dataset"}
               </span>
             )}
           </div>
@@ -352,6 +388,8 @@ export default function Home() {
             isLoading={isBusy}
             activeFileName={activeFileName}
             totalRows={parsedRows.length}
+            datasetOrigin={datasetOrigin}
+            onDownload={csvText ? handleDownloadDataset : undefined}
           />
         </section>
 
@@ -377,6 +415,12 @@ export default function Home() {
                       ? "Produced by the deterministic engine."
                       : "Produced by Gemini, then structurally validated."}
                   </p>
+                  {synthMeta.rowsClampedFrom && (
+                    <p className="text-xs text-amber-300/90 mt-1.5">
+                      You asked for {synthMeta.rowsClampedFrom.toLocaleString()} rows; generation is
+                      capped at {MAX_ALLOWED_ROWS} to keep synthesis fast and the charts readable.
+                    </p>
+                  )}
                 </div>
               </div>
             )}

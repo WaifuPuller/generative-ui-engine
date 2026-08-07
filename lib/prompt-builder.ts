@@ -1,15 +1,28 @@
 import { CSVAnalysisResult, DatasetValidationError, ValidationError } from "./types";
+import {
+  DatasetRequirements,
+  DEFAULT_ROW_COUNT,
+  MAX_ALLOWED_ROWS,
+} from "./request-spec";
 
 /**
  * Constructs the prompt for dataset synthesis: used when the user describes what they
  * want to track but has not uploaded any file. Gemini invents a realistic dataset, which
  * then flows through the standard analyze -> generate -> validate pipeline unchanged.
  */
-export function buildSynthesisPrompt(userPrompt: string): string {
+export function buildSynthesisPrompt(
+  userPrompt: string,
+  requirements?: DatasetRequirements
+): string {
   const request =
     userPrompt && userPrompt.trim() !== ""
       ? userPrompt.trim()
       : "Create a general executive business performance dataset.";
+
+  const rowCount = requirements?.requestedRows ?? DEFAULT_ROW_COUNT;
+  const rowRule = requirements?.requestedRows
+    ? `EXACTLY ${rowCount} rows. The user asked for this count explicitly — do not produce more or fewer.`
+    : `Between ${DEFAULT_ROW_COUNT} and ${DEFAULT_ROW_COUNT + 6} rows.`;
 
   return `You are a Senior Data Architect who designs realistic sample datasets for executive analytics.
 
@@ -21,14 +34,25 @@ The user asked for a dashboard but provided NO data file. Your job is to invent 
 ### YOUR TASK
 Design a realistic, internally consistent tabular dataset that a real company in this domain would actually have.
 
-### STRICT RULES (CRITICAL)
-1. COLUMN COUNT: Between 4 and 8 columns.
-2. COLUMN MIX (MANDATORY): You MUST include
-   - at least ONE date column,
-   - at least TWO numeric columns,
-   - at least ONE categorical column.
-   Without this mix the dashboard cannot render trends, comparisons, and KPIs.
-3. ROW COUNT: Between 24 and 36 rows. Fewer rows makes charts look empty.
+### RULE 0 — THE USER'S OWN SPECIFICATIONS ALWAYS WIN (READ FIRST)
+Re-read the user request above and obey every concrete detail they gave, including:
+  - specific column names ("columns: Month, Salaries, Rent, Cloud") — use those EXACT names, in that order,
+  - a specific number of rows, months, or records,
+  - specific categories or segments ("departments: Eng, Sales, Ops") — use exactly those values,
+  - a specific date range or granularity (daily / weekly / monthly / quarterly, "2023 only", "last 6 months"),
+  - specific value ranges, currencies, or units ("revenue between 10k and 50k", "amounts in INR"),
+  - anything else they stated explicitly.
+The numbered rules below are DEFAULTS for whatever the user did NOT specify. Wherever a
+default conflicts with something the user asked for, the user wins — with one exception:
+never exceed the row cap stated in rule 3, and never emit zero columns or zero rows.
+
+### DEFAULT RULES (apply only where the user was silent)
+1. COLUMN COUNT: Between 4 and 8 columns. If the user named specific columns, use theirs instead.
+2. COLUMN MIX: Prefer at least ONE date column, at least TWO numeric columns, and at least ONE
+   categorical column — this mix is what lets the dashboard render trends, comparisons, and KPIs.
+   If the user's own column list leaves out a type, honour the user's list anyway; just make sure
+   AT LEAST ONE column is numeric, since a dataset with no numbers cannot be charted at all.
+3. ROW COUNT: ${rowRule} Never exceed ${MAX_ALLOWED_ROWS} rows under any circumstances.
 4. POSITIONAL VALUES: Each row is an array of strings aligned to the 'columns' order. Every row MUST contain EXACTLY one value per column — no more, no fewer.
 5. DATE FORMAT: Use ISO format only — "YYYY-MM-DD" or "YYYY-MM". Sort rows chronologically, oldest first.
 6. NUMERIC FORMAT: Plain numbers only, e.g. "48200" or "12.4". Do NOT include currency symbols, thousands separators, percent signs, or units.
@@ -45,8 +69,12 @@ Design the dataset now.`;
  */
 export function buildSynthesisRetryPrompt(
   userPrompt: string,
-  errors: DatasetValidationError[]
+  errors: DatasetValidationError[],
+  requirements?: DatasetRequirements
 ): string {
+  const rowRule = requirements?.requestedRows
+    ? `Emit EXACTLY ${requirements.requestedRows} rows — the user asked for this count explicitly.`
+    : `Emit between ${DEFAULT_ROW_COUNT} and ${DEFAULT_ROW_COUNT + 6} rows.`;
   const formatted = errors
     .map((e, i) => {
       const loc = e.rowIndex !== undefined ? ` (row ${e.rowIndex})` : e.field ? ` (field: "${e.field}")` : "";
@@ -61,11 +89,14 @@ ${formatted}
 
 ### CORRECTION RULES
 1. Fix every error listed above.
-2. Every row MUST contain EXACTLY one value per column, positionally aligned to 'columns'.
-3. Include at least one date column, at least two numeric columns, and at least one categorical column.
-4. Emit between 24 and 36 rows.
-5. Numeric cells must be plain numbers with no symbols, separators, or units.
-6. No empty, "N/A", or placeholder cells.
+2. Keep obeying every explicit specification in the original user request — their column names,
+   categories, date range, and units still take priority over any default.
+3. Every row MUST contain EXACTLY one value per column, positionally aligned to 'columns'.
+4. At least ONE column must be numeric, or nothing can be charted. Prefer also having a date
+   column and a categorical column unless the user's own column list rules them out.
+5. ${rowRule}
+6. Numeric cells must be plain numbers with no symbols, separators, or units.
+7. No empty, "N/A", or placeholder cells.
 
 Original user request: "${userPrompt || "Create a general executive business dataset."}"
 

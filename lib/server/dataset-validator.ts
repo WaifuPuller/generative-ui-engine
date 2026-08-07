@@ -6,8 +6,18 @@ import {
 } from "../types";
 import { getNumericColumns } from "../column-utils";
 
-const MIN_ROWS = 8;
+/** Default floor when the user did not ask for a specific row count. */
+const DEFAULT_MIN_ROWS = 8;
 const MIN_COLUMNS = 2;
+
+export interface DatasetValidationOptions {
+  /**
+   * Row floor for this request. Supplied when the user explicitly asked for a row count, so
+   * that a deliberate "just give me 5 rows" is not rejected by a generic minimum and
+   * silently downgraded to the fallback dataset.
+   */
+  minRows?: number;
+}
 
 /**
  * Pure structural validator for a synthesized dataset, mirroring the contract of
@@ -17,8 +27,15 @@ const MIN_COLUMNS = 2;
  * Deliberately checks STRUCTURE, not realism. Whether the numbers tell a good story is
  * a prompt-quality concern; whether the matrix is rectangular is a correctness concern.
  */
-export function validateSyntheticDataset(dataset: any): DatasetValidationResult {
+export function validateSyntheticDataset(
+  dataset: any,
+  options?: DatasetValidationOptions
+): DatasetValidationResult {
   const errors: DatasetValidationError[] = [];
+  const minRows =
+    options?.minRows !== undefined && options.minRows > 0
+      ? options.minRows
+      : DEFAULT_MIN_ROWS;
 
   if (!dataset || typeof dataset !== "object" || Array.isArray(dataset)) {
     return {
@@ -67,10 +84,10 @@ export function validateSyntheticDataset(dataset: any): DatasetValidationResult 
   });
 
   // Rows
-  if (!Array.isArray(dataset.rows) || dataset.rows.length < MIN_ROWS) {
+  if (!Array.isArray(dataset.rows) || dataset.rows.length < minRows) {
     errors.push({
       code: "INSUFFICIENT_ROWS",
-      message: `Dataset must contain at least ${MIN_ROWS} rows to render meaningful charts (received ${
+      message: `Dataset must contain at least ${minRows} rows (received ${
         Array.isArray(dataset.rows) ? dataset.rows.length : 0
       }).`,
       field: "rows",

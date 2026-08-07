@@ -23,7 +23,8 @@ export const syntheticDatasetSchema = {
     },
     columns: {
       type: Type.ARRAY,
-      description: "Between 4 and 8 columns. MUST include at least one date column, at least two numeric columns, and at least one categorical column.",
+      description:
+        "The dataset's columns. If the user named specific columns, use exactly those names in that order. Otherwise use 4 to 8 columns including a date column, two numeric columns, and a categorical column. At least one column must always be numeric.",
       items: {
         type: Type.OBJECT,
         properties: {
@@ -43,7 +44,7 @@ export const syntheticDatasetSchema = {
     rows: {
       type: Type.ARRAY,
       description:
-        "Between 24 and 36 data rows. Each row is an array of string values positionally aligned to `columns`. Every row MUST have exactly as many values as there are columns.",
+        "The data rows. Honour any row count the user asked for; otherwise emit 18 to 24 rows. Each row is an array of string values positionally aligned to `columns`, and every row MUST have exactly as many values as there are columns.",
       items: {
         type: Type.ARRAY,
         items: { type: Type.STRING },

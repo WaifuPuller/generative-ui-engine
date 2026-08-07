@@ -14,6 +14,11 @@ import {
 import { POST as synthesizePOST } from "../app/api/synthesize-dataset/route";
 import { POST as dashboardPOST } from "../app/api/generate-dashboard/route";
 import { SyntheticDataset } from "../lib/types";
+import {
+  DEFAULT_ROW_COUNT,
+  MAX_ALLOWED_ROWS,
+  parseDatasetRequirements,
+} from "../lib/request-spec";
 
 let passed = 0;
 let total = 0;
@@ -45,7 +50,10 @@ async function run() {
   const burn = generateDeterministicDataset(burnPrompt);
 
   assert(burn.columns.length >= 4, `Burn-rate dataset declares >= 4 columns (got ${burn.columns.length})`);
-  assert(burn.rows.length >= 24, `Burn-rate dataset produces >= 24 rows (got ${burn.rows.length})`);
+  assert(
+    burn.rows.length === DEFAULT_ROW_COUNT,
+    `Burn-rate dataset produces the default ${DEFAULT_ROW_COUNT} rows (got ${burn.rows.length})`
+  );
   assert(
     /burn|runway|cash/i.test(burn.datasetTitle + burn.domain + burn.columns.map((c) => c.name).join()),
     `Domain routing picked a finance-flavoured dataset: "${burn.datasetTitle}"`
@@ -74,6 +82,45 @@ async function run() {
   const metricValues = burn.rows.map((r) => Number(r[firstMetricIdx]));
   const distinct = new Set(metricValues).size;
   assert(distinct > burn.rows.length * 0.5, `Generated metric column has genuine variation (${distinct} distinct values across ${burn.rows.length} rows)`);
+
+  // ---------------------------------------------------------------
+  console.log("\n--- 1b. USER-SPECIFIED REQUIREMENTS ---");
+  // ---------------------------------------------------------------
+  assert(parseDatasetRequirements("give me 12 rows of sales").requestedRows === 12, "'12 rows' is parsed");
+  assert(parseDatasetRequirements("track burn with 30 records").requestedRows === 30, "'30 records' is parsed");
+  assert(parseDatasetRequirements("show 45 entries").requestedRows === 45, "'45 entries' is parsed");
+  assert(parseDatasetRequirements("rows: 25").requestedRows === 25, "'rows: 25' is parsed");
+  assert(parseDatasetRequirements("track my burn rate").requestedRows === null, "No row count means no requirement");
+  assert(parseDatasetRequirements("").requestedRows === null, "Empty prompt yields no requirement");
+
+  const clamped = parseDatasetRequirements("generate 5000 rows");
+  assert(clamped.requestedRows === MAX_ALLOWED_ROWS, `Excessive row request is clamped to ${MAX_ALLOWED_ROWS}`);
+  assert(clamped.rowsClamped === true && clamped.rawRequestedRows === 5000, "Clamping is reported with the original figure");
+
+  // A deliberate small request must be honoured, not overridden by a generic floor.
+  const tiny = generateDeterministicDataset("track burn rate", 5);
+  assert(tiny.rows.length === 5, `Explicit 5-row request produces exactly 5 rows (got ${tiny.rows.length})`);
+  assert(
+    validateSyntheticDataset(tiny, { minRows: 5 }).valid,
+    "5-row dataset passes validation when 5 rows were requested"
+  );
+  assert(
+    !validateSyntheticDataset(tiny).valid,
+    "5-row dataset is still rejected under the default floor when nothing was requested"
+  );
+
+  const exact = generateDeterministicDataset("inventory levels", 13);
+  assert(exact.rows.length === 13, `Odd row count not a multiple of category count is exact (got ${exact.rows.length})`);
+  assert(exact.rows.every((r) => r.length === exact.columns.length), "Exact-count rows stay rectangular");
+
+  const large = generateDeterministicDataset("sales revenue", 60);
+  assert(large.rows.length === 60, `Large explicit request produces exactly 60 rows (got ${large.rows.length})`);
+  const monthsSeen = new Set(large.rows.map((r) => r[0]));
+  assert(monthsSeen.size > 1, `Large dataset spans multiple periods (${monthsSeen.size} distinct months)`);
+  assert(
+    Array.from(monthsSeen).every((m) => /^\d{4}-\d{2}$/.test(String(m))),
+    "Month values stay well-formed past the 12-month boundary"
+  );
 
   // ---------------------------------------------------------------
   console.log("\n--- 2. CSV SERIALIZATION ---");
