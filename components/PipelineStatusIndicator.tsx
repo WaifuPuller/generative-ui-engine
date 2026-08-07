@@ -2,13 +2,26 @@
 import React from "react";
 import { CheckCircle2, Loader2, Sparkles, ShieldCheck, LayoutGrid, FileSpreadsheet } from "lucide-react";
 
-export type PipelineStage = "idle" | "analyzing" | "generating" | "validating" | "rendering" | "complete" | "error";
+export type PipelineStage =
+  | "idle"
+  | "synthesizing"
+  | "analyzing"
+  | "generating"
+  | "validating"
+  | "rendering"
+  | "complete"
+  | "error";
 
 interface PipelineStatusIndicatorProps {
   stage: PipelineStage;
   message?: string;
   source?: "gemini" | "retry" | "fallback" | null;
   attempts?: number;
+  /**
+   * "synthesis" when the dataset was invented from the prompt (no file uploaded).
+   * Relabels step 1 so the user can see the extra reasoning step actually happened.
+   */
+  mode?: "upload" | "synthesis";
 }
 
 interface StepInfo {
@@ -18,24 +31,31 @@ interface StepInfo {
   icon: React.ComponentType<{ className?: string }>;
 }
 
-const STEPS: StepInfo[] = [
-  { id: "csv", title: "1. Dataset Ingestion", desc: "Profile CSV schema & data types", icon: FileSpreadsheet },
-  { id: "gemini", title: "2. Gemini AI Synthesis", desc: "Generate widget layout & specs", icon: Sparkles },
-  { id: "validate", title: "3. Schema Validation", desc: "Strict 1-5 limit & column fidelity", icon: ShieldCheck },
-  { id: "render", title: "4. Dashboard Assembly", desc: "Render interactive UI components", icon: LayoutGrid },
-];
+function buildSteps(mode: "upload" | "synthesis"): StepInfo[] {
+  return [
+    mode === "synthesis"
+      ? { id: "csv", title: "1. Dataset Synthesis", desc: "Invent a realistic dataset from the prompt", icon: FileSpreadsheet }
+      : { id: "csv", title: "1. Dataset Ingestion", desc: "Profile CSV schema & data types", icon: FileSpreadsheet },
+    { id: "gemini", title: "2. Gemini AI Synthesis", desc: "Generate widget layout & specs", icon: Sparkles },
+    { id: "validate", title: "3. Schema Validation", desc: "Strict 1-5 limit & column fidelity", icon: ShieldCheck },
+    { id: "render", title: "4. Dashboard Assembly", desc: "Render interactive UI components", icon: LayoutGrid },
+  ];
+}
 
 export default function PipelineStatusIndicator({
   stage,
   message,
   source,
   attempts,
+  mode = "upload",
 }: PipelineStatusIndicatorProps) {
   if (stage === "idle") return null;
 
+  const STEPS = buildSteps(mode);
+
   // Determine current active step index (0-based)
   let activeIndex = 0;
-  if (stage === "analyzing") activeIndex = 0;
+  if (stage === "synthesizing" || stage === "analyzing") activeIndex = 0;
   else if (stage === "generating") activeIndex = 1;
   else if (stage === "validating") activeIndex = 2;
   else if (stage === "rendering") activeIndex = 3;
@@ -51,7 +71,7 @@ export default function PipelineStatusIndicator({
             <CheckCircle2 className="w-4 h-4 text-emerald-400" />
           )}
           <h5 className="text-xs font-bold text-slate-200 tracking-wider uppercase">
-            Execution Pipeline Pipeline Status
+            Execution Pipeline Status
           </h5>
         </div>
 

@@ -1,6 +1,6 @@
 "use client";
 import React, { useState, useRef } from "react";
-import { UploadCloud, FileText, CheckCircle2, Sparkles } from "lucide-react";
+import { UploadCloud, FileText, CheckCircle2, Sparkles, Download } from "lucide-react";
 
 export interface SampleFixture {
   id: string;
@@ -43,6 +43,10 @@ interface CsvUploaderProps {
   isLoading?: boolean;
   activeFileName?: string | null;
   totalRows?: number;
+  /** Where the active dataset came from — drives the label, colour, and wording. */
+  datasetOrigin?: "upload" | "synthesis" | null;
+  /** Supplied when a dataset is loaded; downloads it as a .csv file. */
+  onDownload?: () => void;
 }
 
 export default function CsvUploader({
@@ -50,7 +54,10 @@ export default function CsvUploader({
   isLoading = false,
   activeFileName = null,
   totalRows = 0,
+  datasetOrigin = null,
+  onDownload,
 }: CsvUploaderProps) {
+  const isGenerated = datasetOrigin === "synthesis";
   const [isDragging, setIsDragging] = useState(false);
   const [loadingSample, setLoadingSample] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -122,6 +129,8 @@ export default function CsvUploader({
         className={`relative border-2 border-dashed rounded-2xl p-6 sm:p-8 text-center transition-all cursor-pointer select-none ${
           isDragging
             ? "border-blue-500 bg-blue-500/10 scale-[1.008]"
+            : activeFileName && isGenerated
+            ? "border-indigo-500/40 bg-indigo-950/10 hover:border-indigo-500/60"
             : activeFileName
             ? "border-emerald-500/40 bg-emerald-950/10 hover:border-emerald-500/60"
             : "border-slate-700/80 bg-slate-900/40 hover:border-slate-600 hover:bg-slate-900/70"
@@ -142,12 +151,16 @@ export default function CsvUploader({
         <div className="flex flex-col items-center justify-center space-y-3">
           <div
             className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-transform ${
-              activeFileName
+              activeFileName && isGenerated
+                ? "bg-indigo-500/20 text-indigo-300"
+                : activeFileName
                 ? "bg-emerald-500/20 text-emerald-400"
                 : "bg-blue-600/20 text-blue-400 group-hover:scale-105"
             }`}
           >
-            {activeFileName ? (
+            {activeFileName && isGenerated ? (
+              <Sparkles className="w-7 h-7" />
+            ) : activeFileName ? (
               <CheckCircle2 className="w-7 h-7" />
             ) : (
               <UploadCloud className="w-7 h-7" />
@@ -156,16 +169,39 @@ export default function CsvUploader({
 
           {activeFileName ? (
             <div>
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 text-xs font-semibold border border-emerald-500/20 mb-1">
-                <FileText className="w-3.5 h-3.5" />
-                Active Dataset
+              <div
+                className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border mb-1 ${
+                  isGenerated
+                    ? "bg-indigo-500/10 text-indigo-300 border-indigo-500/30"
+                    : "bg-emerald-500/10 text-emerald-400 border-emerald-500/20"
+                }`}
+              >
+                {isGenerated ? <Sparkles className="w-3.5 h-3.5" /> : <FileText className="w-3.5 h-3.5" />}
+                {isGenerated ? "Generated Dataset" : "Uploaded Dataset"}
               </div>
               <h3 className="text-base sm:text-lg font-bold text-white tracking-tight">
                 {activeFileName}
               </h3>
               <p className="text-xs text-slate-400 mt-1">
-                {totalRows.toLocaleString()} total rows loaded. Click or drag to replace with another CSV.
+                {totalRows.toLocaleString()} rows{" "}
+                {isGenerated ? "designed by the engine" : "loaded from your file"}. Click or drag to
+                replace with another CSV.
               </p>
+
+              {onDownload && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    // The whole dropzone is clickable; don't open the file picker.
+                    e.stopPropagation();
+                    onDownload();
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800/80 text-slate-200 border border-slate-700 hover:bg-slate-700/80 hover:text-white transition-all"
+                >
+                  <Download className="w-3.5 h-3.5 text-blue-400" />
+                  Download {isGenerated ? "generated" : "this"} dataset (.csv)
+                </button>
+              )}
             </div>
           ) : (
             <div>

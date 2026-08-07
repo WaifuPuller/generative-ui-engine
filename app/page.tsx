@@ -6,9 +6,12 @@ import DatasetSchemaViewer from "@/components/DatasetSchemaViewer";
 import PromptInput from "@/components/PromptInput";
 import PipelineStatusIndicator, { PipelineStage } from "@/components/PipelineStatusIndicator";
 import DashboardRenderer from "@/components/DashboardRenderer";
+import QueryPanel from "@/components/QueryPanel";
 import { parseAndAnalyzeCSV } from "@/lib/csv-analyzer";
 import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
-import { GenerateDashboardResponse } from "./api/generate-dashboard/route";
+import type { GenerateDashboardResponse } from "./api/generate-dashboard/route";
+import type { SynthesizeDatasetResponse } from "./api/synthesize-dataset/route";
+import { MAX_ALLOWED_ROWS } from "@/lib/request-spec";
 import {
   Sparkles,
   LayoutDashboard,
@@ -17,6 +20,7 @@ import {
   Layers,
   CheckCircle2,
   Cpu,
+  Database,
 } from "lucide-react";
 
 export default function Home() {
@@ -39,7 +43,24 @@ export default function Home() {
     attempts: number;
   } | null>(null);
 
+  // Provenance of the active dataset: uploaded by the user, or invented from the prompt.
+  const [datasetOrigin, setDatasetOrigin] = useState<"upload" | "synthesis" | null>(null);
+  const [synthMeta, setSynthMeta] = useState<{
+    datasetTitle: string;
+    domain: string;
+    source: "gemini" | "retry" | "fallback";
+    rowsClampedFrom?: number;
+  } | null>(null);
+
   const dashboardRef = useRef<HTMLDivElement>(null);
+
+  // Any stage where the pipeline is mid-flight and inputs should be locked.
+  const isBusy =
+    pipelineStage === "synthesizing" ||
+    pipelineStage === "analyzing" ||
+    pipelineStage === "generating" ||
+    pipelineStage === "validating" ||
+    pipelineStage === "rendering";
 
   // -------------------------------------------------------------
   // Pipeline Step 1 & 2: CSV Upload & Analysis
@@ -68,6 +89,8 @@ export default function Home() {
       setActiveFileName(fileName);
       setAnalysis(analysisResult);
       setParsedRows(parsed.data || []);
+      setDatasetOrigin("upload");
+      setSynthMeta(null);
 
       // If no dashboard exists yet, clear old spec
       setDashboardSpec(null);
@@ -85,24 +108,79 @@ export default function Home() {
   // Pipeline Step 3 to 6: Generate Dashboard Orchestration
   // -------------------------------------------------------------
   const handleGenerateDashboard = async () => {
-    if (!analysis || !csvText) {
-      setErrorMessage("Please upload or select a CSV dataset first.");
+    // Two entry paths converge here:
+    //   1. A dataset is already loaded (uploaded file or a previously synthesized one).
+    //   2. Nothing is loaded, but the user described what they want -> invent the dataset.
+    // Only the second needs a prompt; an uploaded file can generate with an empty prompt.
+    if (!analysis && userPrompt.trim() === "") {
+      setErrorMessage(
+        "Describe the dashboard you want, or upload a CSV to build one from your own data."
+      );
       return;
     }
 
     setErrorMessage(null);
-    setPipelineStage("generating");
-    setStatusMessage("Synthesizing executive dashboard layout with Gemini 3.5...");
+
+    let activeAnalysis = analysis;
+    let activeCsv = csvText;
+    let activeRows = parsedRows;
 
     try {
+      // ---------------------------------------------------------------
+      // Step 0 (no-file path): synthesize a dataset from the prompt alone.
+      // ---------------------------------------------------------------
+      if (!activeAnalysis) {
+        setPipelineStage("synthesizing");
+        setStatusMessage("No dataset provided — designing a realistic one from your request...");
+
+        const synthRes = await fetch("/api/synthesize-dataset", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ prompt: userPrompt }),
+        });
+
+        if (!synthRes.ok) {
+          const errJson = await synthRes.json().catch(() => ({}));
+          throw new Error(errJson.error || `Dataset synthesis failed with status ${synthRes.status}`);
+        }
+
+        const synth: SynthesizeDatasetResponse = await synthRes.json();
+
+        const synthParsed = Papa.parse<Record<string, any>>(synth.csvText, {
+          header: true,
+          dynamicTyping: true,
+          skipEmptyLines: "greedy",
+          transformHeader: (h) => h.trim(),
+        });
+
+        activeAnalysis = synth.analysis;
+        activeCsv = synth.csvText;
+        activeRows = synthParsed.data || [];
+
+        setAnalysis(synth.analysis);
+        setCsvText(synth.csvText);
+        setParsedRows(activeRows);
+        setActiveFileName(`${synth.datasetTitle}.csv`);
+        setDatasetOrigin("synthesis");
+        setSynthMeta({
+          datasetTitle: synth.datasetTitle,
+          domain: synth.domain,
+          source: synth.source,
+          rowsClampedFrom: synth.rowsClampedFrom,
+        });
+      }
+
+      setPipelineStage("generating");
+      setStatusMessage("Synthesizing executive dashboard layout with Gemini...");
+
       // Step 3 & 4: Call /api/generate-dashboard
       const res = await fetch("/api/generate-dashboard", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           prompt: userPrompt,
-          analysis,
-          csvData: csvText,
+          analysis: activeAnalysis,
+          csvData: activeCsv,
         }),
       });
 
@@ -154,6 +232,33 @@ export default function Home() {
     setErrorMessage(null);
     setDashboardSpec(null);
     setGenMeta(null);
+    setDatasetOrigin(null);
+    setSynthMeta(null);
+  };
+
+  // Download the active dataset as a .csv file. Works for both generated and uploaded data:
+  // a generated dataset is real CSV, so there is no reason to withhold it.
+  const handleDownloadDataset = () => {
+    if (!csvText) return;
+
+    const base =
+      datasetOrigin === "synthesis"
+        ? `generated-${(synthMeta?.datasetTitle || "dataset")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 60)}`
+        : (activeFileName || "dataset").replace(/\.csv$/i, "");
+
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${base || "dataset"}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   // Reset just the prompt/spec to create another dashboard on same dataset
@@ -230,50 +335,105 @@ export default function Home() {
         )}
 
         {/* =========================================================
-            2. DATASET INGESTION & UPLOAD ZONE
+            2. PROMPT STUDIO — always available, no dataset required
+           ========================================================= */}
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-blue-400" />
+              Step 1: Describe the dashboard you need
+            </h2>
+            <span className="text-[11px] text-slate-500 hidden sm:inline">
+              No data required — the engine will design a dataset if you don&apos;t have one
+            </span>
+          </div>
+
+          <div className="rounded-2xl bg-slate-900/40 border border-slate-800/80 p-5 sm:p-6">
+            <PromptInput
+              prompt={userPrompt}
+              onChange={setUserPrompt}
+              onGenerate={handleGenerateDashboard}
+              isGenerating={isBusy}
+              hasDataset={!!analysis}
+            />
+          </div>
+        </section>
+
+        {/* =========================================================
+            3. OPTIONAL DATA INGESTION
            ========================================================= */}
         <section className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
               <Layers className="w-4 h-4 text-blue-400" />
-              Step 1: Ingest Tabular Dataset
+              Step 2 (optional): Use your own data
             </h2>
             {activeFileName && (
-              <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Dataset Loaded
+              <span
+                className={`text-xs font-semibold flex items-center gap-1 ${
+                  datasetOrigin === "synthesis" ? "text-indigo-300" : "text-emerald-400"
+                }`}
+              >
+                {datasetOrigin === "synthesis" ? (
+                  <Sparkles className="w-3.5 h-3.5" />
+                ) : (
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                )}
+                {datasetOrigin === "synthesis" ? "Generated Dataset" : "Uploaded Dataset"}
               </span>
             )}
           </div>
 
           <CsvUploader
             onCsvLoaded={handleCsvLoaded}
-            isLoading={pipelineStage === "analyzing" || pipelineStage === "generating"}
+            isLoading={isBusy}
             activeFileName={activeFileName}
             totalRows={parsedRows.length}
+            datasetOrigin={datasetOrigin}
+            onDownload={csvText ? handleDownloadDataset : undefined}
           />
         </section>
 
         {/* =========================================================
-            3. SCHEMA VIEWER & PROMPT INPUT (When CSV Loaded)
+            4. SCHEMA PROFILE (once a dataset exists, uploaded or invented)
            ========================================================= */}
         {analysis && (
-          <section className="space-y-6 animate-in fade-in slide-in-from-bottom-3 duration-200">
-            {/* Classified Schema Profile */}
+          <section className="space-y-4 animate-in fade-in slide-in-from-bottom-3 duration-200">
+            {datasetOrigin === "synthesis" && synthMeta && (
+              <div className="flex items-start gap-3 p-4 rounded-xl bg-indigo-950/30 border border-indigo-500/30">
+                <Database className="w-5 h-5 text-indigo-400 shrink-0 mt-0.5" />
+                <div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-indigo-300">
+                    Dataset designed by the engine
+                  </h4>
+                  <p className="text-xs text-indigo-200/80 mt-0.5">
+                    You didn&apos;t upload a file, so a realistic{" "}
+                    <span className="font-semibold">{synthMeta.domain}</span> dataset was
+                    generated to satisfy your request:{" "}
+                    <span className="font-semibold">{synthMeta.datasetTitle}</span> (
+                    {analysis.totalRows} rows).{" "}
+                    {synthMeta.source === "fallback"
+                      ? "Produced by the deterministic engine."
+                      : "Produced by Gemini, then structurally validated."}
+                  </p>
+                  {synthMeta.rowsClampedFrom && (
+                    <p className="text-xs text-amber-300/90 mt-1.5">
+                      You asked for {synthMeta.rowsClampedFrom.toLocaleString()} rows; generation is
+                      capped at {MAX_ALLOWED_ROWS} to keep synthesis fast and the charts readable.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
             <DatasetSchemaViewer
               analysis={analysis}
               sampleRows={parsedRows.slice(0, 10)}
             />
 
-            {/* Prompt Input Section */}
-            <div className="rounded-2xl bg-slate-900/40 border border-slate-800/80 p-5 sm:p-6 space-y-4">
-              <PromptInput
-                prompt={userPrompt}
-                onChange={setUserPrompt}
-                onGenerate={handleGenerateDashboard}
-                isGenerating={pipelineStage === "generating" || pipelineStage === "validating" || pipelineStage === "rendering"}
-              />
-            </div>
+            {parsedRows.length > 0 && (
+              <QueryPanel analysis={analysis} data={parsedRows} disabled={isBusy} />
+            )}
           </section>
         )}
 
@@ -285,6 +445,11 @@ export default function Home() {
           message={statusMessage}
           source={genMeta?.source}
           attempts={genMeta?.attempts}
+          mode={
+            pipelineStage === "synthesizing" || datasetOrigin === "synthesis"
+              ? "synthesis"
+              : "upload"
+          }
         />
 
         {/* =========================================================
@@ -314,8 +479,32 @@ export default function Home() {
               Ready to generate your first adaptive dashboard
             </h3>
             <p className="text-xs text-slate-400 leading-relaxed max-w-lg mx-auto">
-              Select one of the sample fixtures above or upload your own CSV file. The engine will inspect column classifications, apply structured LLM schema constraints, and assemble interactive widgets.
+              Just describe what you want to track. If you have no data, the engine designs a
+              realistic dataset for the domain, classifies its columns, applies structured
+              schema constraints, and assembles interactive widgets. Bring your own CSV only
+              if you want the dashboard built on real numbers.
             </p>
+
+            <div className="pt-2 space-y-2">
+              <span className="text-[11px] text-slate-500 font-medium">Try one of these — no upload needed:</span>
+              <div className="flex flex-wrap gap-2 justify-center">
+                {[
+                  "Set up a dashboard to track my startup's burn rate",
+                  "Track warehouse inventory levels and supplier performance",
+                  "Monitor patient admissions and bed occupancy by department",
+                ].map((example) => (
+                  <button
+                    key={example}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setUserPrompt(example)}
+                    className="text-left text-[11px] px-3 py-1.5 rounded-lg bg-slate-900/90 text-slate-300 border border-slate-800 hover:border-blue-600/60 hover:bg-slate-800/80 hover:text-white transition-all disabled:opacity-50"
+                  >
+                    &ldquo;{example}&rdquo;
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
         )}
       </div>

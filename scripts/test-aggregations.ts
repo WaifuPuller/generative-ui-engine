@@ -4,6 +4,7 @@ import {
   aggregateByGroup,
   aggregateFrequencies,
   formatMetricValue,
+  sortGroupsChronologically,
 } from "../lib/aggregations";
 
 console.log("=== Testing lib/aggregations.ts ===");
@@ -108,5 +109,75 @@ if (
   process.exit(1);
 }
 console.log("✓ formatMetricValue passed!");
+
+// 6. sortGroupsChronologically
+console.log("\n6. Testing sortGroupsChronologically:");
+
+// Unsorted CSV rows previously drew a line chart that ran backwards through time.
+const shuffledIso = [
+  { group: "2024-03", value: 3 },
+  { group: "2024-01", value: 1 },
+  { group: "2024-02", value: 2 },
+];
+const sortedIso = sortGroupsChronologically(shuffledIso);
+if (sortedIso.map((r) => r.group).join(",") !== "2024-01,2024-02,2024-03") {
+  console.error("❌ ISO month labels not sorted chronologically:", sortedIso);
+  process.exit(1);
+}
+
+const shuffledNames = [
+  { group: "Mar 2024", value: 3 },
+  { group: "Jan 2024", value: 1 },
+  { group: "Feb 2024", value: 2 },
+];
+const sortedNames = sortGroupsChronologically(shuffledNames);
+if (sortedNames.map((r) => r.group).join(",") !== "Jan 2024,Feb 2024,Mar 2024") {
+  console.error("❌ Month-name labels not sorted chronologically:", sortedNames);
+  process.exit(1);
+}
+
+const shuffledFullDates = [
+  { group: "2024-10-05", value: 3 },
+  { group: "2024-02-11", value: 1 },
+];
+if (sortGroupsChronologically(shuffledFullDates)[0].group !== "2024-02-11") {
+  console.error("❌ Full dates not sorted chronologically!");
+  process.exit(1);
+}
+
+// Non-temporal labels must stay sensible rather than being scrambled.
+const categories = [
+  { group: "West", value: 3 },
+  { group: "East", value: 1 },
+  { group: "North", value: 2 },
+];
+const sortedCategories = sortGroupsChronologically(categories);
+if (sortedCategories.map((r) => r.group).join(",") !== "East,North,West") {
+  console.error("❌ Non-temporal labels not ordered naturally:", sortedCategories);
+  process.exit(1);
+}
+
+// Numeric-ish labels should not sort as "1, 10, 2".
+const numericLabels = [
+  { group: "Week 10", value: 1 },
+  { group: "Week 2", value: 2 },
+];
+if (sortGroupsChronologically(numericLabels)[0].group !== "Week 2") {
+  console.error("❌ Numeric labels not compared naturally!");
+  process.exit(1);
+}
+
+// Must not mutate the caller's array, and must tolerate trivial input.
+const original = [{ group: "b", value: 1 }, { group: "a", value: 2 }];
+sortGroupsChronologically(original);
+if (original[0].group !== "b") {
+  console.error("❌ sortGroupsChronologically mutated its input!");
+  process.exit(1);
+}
+if (sortGroupsChronologically([]).length !== 0) {
+  console.error("❌ Empty input not handled!");
+  process.exit(1);
+}
+console.log("✓ sortGroupsChronologically passed!");
 
 console.log("\n✅ ALL AGGREGATIONS TESTS PASSED SUCCESSFULLY!");

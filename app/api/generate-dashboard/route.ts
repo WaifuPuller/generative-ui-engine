@@ -5,6 +5,8 @@ import { dashboardResponseSchema } from "@/lib/gemini-schema";
 import { buildRetryPrompt, buildSystemPrompt } from "@/lib/prompt-builder";
 import { generateDeterministicFallback } from "@/lib/server/fallback";
 import { validateDashboardSpec } from "@/lib/server/validator";
+import { normalizeDashboardSpec, SpecNormalization } from "@/lib/server/spec-normalizer";
+import { extractResponseText, generateWithFailover } from "@/lib/server/gemini-client";
 import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
 
 export interface GenerateDashboardResponse {
@@ -12,6 +14,8 @@ export interface GenerateDashboardResponse {
   source: "gemini" | "retry" | "fallback";
   attempts: number;
   validationErrors?: any[];
+  /** Deterministic repairs applied before validation. Surfaced for auditability. */
+  normalizations?: SpecNormalization[];
   error?: string;
 }
 
@@ -68,8 +72,7 @@ export async function POST(req: Request) {
   let firstPassSpec: any = null;
 
   try {
-    const response = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
+    const { response } = await generateWithFailover(ai, {
       contents: initialPrompt,
       config: {
         responseMimeType: "application/json",
@@ -77,7 +80,7 @@ export async function POST(req: Request) {
       },
     });
 
-    const responseText = extractText(response);
+    const responseText = extractResponseText(response);
     if (!responseText) {
       throw new Error("Empty response returned from Gemini API.");
     }
@@ -93,13 +96,26 @@ export async function POST(req: Request) {
     });
   }
 
-  // STEP 2: Pure Server-Side Validation on First Pass
+  // STEP 2: Deterministic normalization, then pure server-side validation.
+  // Normalizing first means an unambiguous contradiction (e.g. an "Average ..." title
+  // declaring aggregation "sum") is repaired in code rather than spending a retry — and
+  // rather than degrading to a generic fallback when the model repeats the mistake.
+  const firstNormalized = normalizeDashboardSpec(firstPassSpec, analysis);
+  if (firstNormalized.normalizations.length > 0) {
+    console.info(
+      `[GenerateDashboard API] Applied ${firstNormalized.normalizations.length} deterministic normalization(s):`,
+      firstNormalized.normalizations.map((n) => n.reason)
+    );
+  }
+  firstPassSpec = firstNormalized.spec;
+
   const initialValidation = validateDashboardSpec(firstPassSpec, analysis);
   if (initialValidation.valid) {
     return NextResponse.json<GenerateDashboardResponse>({
       spec: firstPassSpec,
       source: "gemini",
       attempts: 1,
+      normalizations: firstNormalized.normalizations.length > 0 ? firstNormalized.normalizations : undefined,
     });
   }
 
@@ -120,8 +136,7 @@ export async function POST(req: Request) {
 
   let retrySpec: any = null;
   try {
-    const retryResponse = await ai.models.generateContent({
-      model: "gemini-3.5-flash",
+    const { response: retryResponse } = await generateWithFailover(ai, {
       contents: retryPrompt,
       config: {
         responseMimeType: "application/json",
@@ -129,7 +144,7 @@ export async function POST(req: Request) {
       },
     });
 
-    const retryText = extractText(retryResponse);
+    const retryText = extractResponseText(retryResponse);
     if (!retryText) {
       throw new Error("Empty response returned on retry from Gemini API.");
     }
@@ -146,13 +161,17 @@ export async function POST(req: Request) {
     });
   }
 
-  // STEP 4: Validate Retry Output
+  // STEP 4: Normalize and validate retry output
+  const retryNormalized = normalizeDashboardSpec(retrySpec, analysis);
+  retrySpec = retryNormalized.spec;
+
   const retryValidation = validateDashboardSpec(retrySpec, analysis);
   if (retryValidation.valid) {
     return NextResponse.json<GenerateDashboardResponse>({
       spec: retrySpec,
       source: "retry",
       attempts: 2,
+      normalizations: retryNormalized.normalizations.length > 0 ? retryNormalized.normalizations : undefined,
     });
   }
 
@@ -170,20 +189,4 @@ export async function POST(req: Request) {
     validationErrors: retryValidation.errors,
     error: "Dashboard failed schema validation after 1 retry attempt.",
   });
-}
-
-/**
- * Safely extracts text from the Gemini response structure.
- */
-function extractText(response: any): string {
-  if (!response) return "";
-  if (typeof response.text === "string") return response.text;
-  if (
-    response.candidates &&
-    response.candidates[0]?.content?.parts &&
-    response.candidates[0].content.parts[0]?.text
-  ) {
-    return response.candidates[0].content.parts[0].text;
-  }
-  return "";
 }

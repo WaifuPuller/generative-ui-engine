@@ -138,6 +138,38 @@ export function aggregateByGroup(
 }
 
 /**
+ * Orders grouped rows chronologically by their label.
+ *
+ * aggregateByGroup returns groups in first-seen order, which is row order in the source
+ * file. That is fine for a bar chart, where category order carries no meaning, but a line
+ * chart plotted in file order zigzags backwards through time the moment a CSV is not
+ * pre-sorted — it reads as a broken chart rather than as unsorted data.
+ *
+ * Labels that both parse as dates are compared as timestamps, so "Jan 2024" sorts before
+ * "Feb 2024". Anything else falls back to a natural string comparison, which keeps ISO
+ * values like "2024-01" correct and leaves non-temporal labels stable.
+ */
+export function sortGroupsChronologically(
+  rows: { group: string; value: number }[]
+): { group: string; value: number }[] {
+  if (!Array.isArray(rows) || rows.length < 2) return rows;
+
+  return [...rows].sort((a, b) => {
+    const aTime = Date.parse(a.group);
+    const bTime = Date.parse(b.group);
+
+    if (!isNaN(aTime) && !isNaN(bTime)) {
+      return aTime - bTime;
+    }
+
+    return String(a.group).localeCompare(String(b.group), undefined, {
+      numeric: true,
+      sensitivity: "base",
+    });
+  });
+}
+
+/**
  * Computes frequency distribution of categories in a column.
  * Useful for PieChart widgets.
  */

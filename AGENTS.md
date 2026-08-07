@@ -1,258 +1,263 @@
 # AGENTS.md — AI Assistant & Contributor Architectural Guide
 
-> **Target Audience**: AI Coding Assistants (ChatGPT, Claude, Gemini, Cursor, Copilot, Antigravity) and Human Software Engineers.  
-> **Purpose**: Provides immediate, holistic context on the architecture, strict design invariants, pipeline flow, and extension patterns without requiring a complete repository scan.
+> **Audience**: AI coding assistants and human engineers.
+> **Purpose**: enough architectural context to make a correct change without reading the whole repo.
 
 ---
 
-## 1. Project Overview
+## 1. What this project is
 
-**Generative UI Engine** is an enterprise-grade AI-powered dashboard generator that transforms tabular datasets (CSV files) and natural-language prompts into rich, interactive analytical dashboards.
+**Generative UI Engine** turns a natural-language request into a working analytics dashboard,
+with or without an uploaded dataset.
 
-* **Core Goal**: Bridge raw business data and executive visual dashboards instantly using LLM reasoning.
-* **The Zero-Runtime-Code-Generation Philosophy**: Traditional AI UI generators often ask LLMs to emit executable React, JSX, or HTML/JavaScript snippets (`eval()`, dynamic `dangerouslySetInnerHTML`, or runtime transpilation). This introduces massive security risks (XSS, arbitrary code execution), unpredictable layout breaks, hydration mismatches, and untestable runtime failures.
-* **Declarative Specification Paradigm**: In this engine, Gemini **never** emits executable code. Gemini acts solely as a **deterministic visual planner**, producing a strongly-typed JSON specification called `DashboardSpec`. The client-side application then renders this specification using a pre-compiled, audited, and responsive React widget library.
+The governing constraint, from which everything else follows:
 
----
+> **The model makes design decisions. It never writes code and never does arithmetic.**
 
-## 2. Core Architectural Philosophy & Invariants
+Gemini emits strongly-typed JSON specifications — which widgets, which columns, which
+aggregation. Pre-built React components render those specifications, and ordinary JavaScript
+computes every number displayed. No `eval`, no runtime JSX, no injected HTML, and no figure
+that came out of a language model.
 
-All contributors and AI assistants must uphold these core principles:
-
-1. **Zero Runtime Code Execution**: Never introduce `eval()`, runtime AST compilation, dynamic JSX evaluation, or un-sanitized HTML injection.
-2. **Fixed Widget Vocabulary**: The visual system supports exactly five pre-compiled, highly-optimized widget types:
-   * `metric_card`
-   * `line_chart`
-   * `bar_chart`
-   * `pie_chart`
-   * `data_table`
-3. **Strict Bounds (1–5 Widgets)**: Every generated dashboard must contain between **1 and 5 widgets**. Dashboards with 0 or >5 widgets are rejected by the validator.
-4. **Pure Validation Layer**: The Schema Validator (`lib/server/validator.ts`) is a pure function. It accepts `(spec, analysis)` and returns `{ valid: boolean, errors: ValidationError[] }`. It performs **zero** side effects, **no** API calls, **no** mutations, and **no** automatic fallback generation.
-5. **Deterministic Fallback Engine**: If Gemini is unreachable, rate-limited (HTTP 429), or fails validation after retry, the server automatically produces a mathematically sound, 5-widget specification based on deterministic dataset heuristics. The user **never** encounters a blank or broken screen.
-6. **Thin API Orchestration**: The API route (`app/api/generate-dashboard/route.ts`) is strictly an orchestration coordinator. It does not contain domain business logic, prompt templates, or validation algorithms.
-7. **Read-Only Dashboard Renderer**: `components/DashboardRenderer.tsx` and all widget components are pure presentation layers. They never mutate, alter, or inject properties into the `DashboardSpec`.
-8. **Mathematical & Semantic Consistency**: Rate, percentage, and ratio columns (e.g. `ChurnRate`, `Discount`, `Margin`) must use `avg` aggregation and matching titles (e.g., *"Average Customer Churn Rate"*). Summing rate metrics across rows is mathematically invalid.
+This is not stylistic preference. It is what makes the system demonstrable live: there is no
+user input that yields arbitrary code execution, a blank screen, or a fabricated number.
 
 ---
 
-## 3. End-to-End Pipeline
+## 2. Core invariants
+
+Preserve these during ordinary development.
+
+1. **No code generation or execution.** Never introduce `eval`, runtime AST compilation,
+   dynamic JSX evaluation, or unsanitised HTML injection. Never ask a model for TS/JSX/HTML.
+2. **Fixed widget vocabulary.** Exactly five: `metric_card`, `line_chart`, `bar_chart`,
+   `pie_chart`, `data_table`.
+3. **1–5 widgets per dashboard.** Zero or more than five is rejected.
+4. **Validators are pure.** `validateDashboardSpec`, `validateSyntheticDataset`, and
+   `validateQuerySpec` take input and return `{ valid, errors }`. No API calls, no mutation,
+   no side effects, no fallback generation.
+5. **Repair happens before validation, never after.** Deterministic normalizers may rewrite a
+   spec *on its way in*; nothing modifies a spec after it has been validated. What the
+   validator approved is exactly what renders. (See §4 — this replaces an earlier, blunter
+   "never mutate specs" rule that the normalizers would otherwise contradict.)
+6. **One retry, then deterministic fallback.** At most one self-correction attempt before the
+   rule-based engine takes over. The user never sees a blank or broken screen.
+7. **Answers are computed, never quoted.** Query results come from `lib/query-executor.ts`
+   running over real rows. The query response schema has no field able to carry an answer, so
+   this is enforced structurally rather than by instruction.
+8. **The renderer is read-only.** `DashboardRenderer` and all widgets are pure presentation.
+9. **Semantic consistency.** Rate/percentage/ratio columns use `avg`; a title beginning
+   "Average" must not carry `aggregation: "sum"`.
+
+### Architectural evolution
+
+These describe the current design and should hold through bug fixes, refactors, and
+incremental features. They are **not** meant to freeze the architecture. If the user asks for
+a significant new direction, explain why the architecture should evolve, describe the change
+and its impact, preserve the principles that still earn their place, and distinguish clearly
+between extending this MVP and starting a new major version.
+
+---
+
+## 3. The three pipelines
+
+### A. Dashboard generation — `/api/generate-dashboard`
 
 ```mermaid
 flowchart TD
-    A[User CSV Upload] --> B[CSV Analyzer\nlib/csv-analyzer.ts]
-    B --> C[Column Utilities & Metadata\nlib/column-utils.ts]
-    C --> D[Prompt Builder\nlib/prompt-builder.ts]
-    D --> E[Gemini Response Schema\nlib/gemini-schema.ts]
-    E --> F[Gemini 1.5/2.0 API Call\nai.models.generateContent]
-    F --> G{Schema Validator\nlib/server/validator.ts}
-    G -- Valid (0 Errors) --> K[Return DashboardSpec]
-    G -- Invalid (Errors Found) --> H[Retry Prompt Builder\nlib/prompt-builder.ts]
-    H --> I[Gemini Single Retry Call]
-    I --> J{Re-Validation}
-    J -- Valid --> K
-    J -- Invalid / API Error --> L[Deterministic Fallback\nlib/server/fallback.ts]
-    L --> K
-    K --> M[DashboardRenderer\ncomponents/DashboardRenderer.tsx]
-    M --> N[Fixed Widget Library\ncomponents/widgets/*]
-    N --> O[Interactive User Dashboard]
+    A[prompt + CSVAnalysisResult] --> B[buildSystemPrompt]
+    B --> C[Gemini + dashboardResponseSchema]
+    C --> D[normalizeDashboardSpec]
+    D --> E{validateDashboardSpec}
+    E -->|valid| F[return source: gemini]
+    E -->|invalid| G[buildRetryPrompt with error codes]
+    G --> H[Gemini retry]
+    H --> I[normalize + validate]
+    I -->|valid| J[return source: retry]
+    I -->|invalid| K[generateDeterministicFallback]
+    K --> L[return source: fallback]
 ```
 
-### Stage Responsibilities
+### B. Dataset synthesis — `/api/synthesize-dataset`
 
-1. **CSV Analyzer** (`lib/csv-analyzer.ts`): Parses CSV via PapaParse, computes summary metrics, infers data types (`numeric`, `date`, `categorical`), detects temporal ordering, and extracts row samples.
-2. **Column Utilities** (`lib/column-utils.ts`): Case-insensitive column resolution, type checkers, and semantic column role finders.
-3. **Prompt Builder** (`lib/prompt-builder.ts`): Builds comprehensive, hardened system prompts injecting dataset summaries, column metadata, widget vocabularies, and rate aggregation rules. Also formats structured retry prompts on validation failure.
-4. **Gemini Schema** (`lib/gemini-schema.ts`): Defines the OpenAPI-compatible JSON Schema enforcing structured output directly at the Gemini API level.
-5. **Schema Validator** (`lib/server/validator.ts`): Evaluates root structure, widget count (1–5), column existence against parsed dataset, column data type compatibility, aggregation enums, and title-aggregation semantic consistency.
-6. **Fallback Engine** (`lib/server/fallback.ts`): Deterministic rules engine generating a guaranteed-valid, 5-widget dashboard when external AI services fail.
-7. **Dashboard Renderer** (`components/DashboardRenderer.tsx`): Coordinates responsive CSS Grid layout, empty states, and delegates widget rendering.
-8. **Aggregation Utilities** (`lib/aggregations.ts`): Pure calculations (`sum`, `avg`, `count`, `max`, `min`), category grouping, frequency distribution, and number formatting.
+Runs first when the user supplied no file. Gemini invents columns plus a **positional string
+matrix** (a response schema cannot express objects with dataset-dependent keys). The server
+serializes that to CSV and re-analyses it, so column types are always derived by
+`parseAndAnalyzeCSV` rather than trusted from the model. Same generate → validate → retry →
+deterministic-fallback shape as above.
 
----
+The output is CSV text, which means **synthesized data re-enters the normal pipeline** and no
+downstream code knows or cares where it came from.
 
-## 4. Repository Structure
+### C. Natural-language query — `/api/query-data`
 
-```
-├── app/                              # Next.js App Router
-│   ├── api/generate-dashboard/       # Orchestration endpoint (Gemini -> Validator -> Retry -> Fallback)
-│   ├── favicon.ico
-│   ├── globals.css                   # Tailwind and custom UI theme tokens
-│   ├── layout.tsx                    # Root layout wrapper
-│   └── page.tsx                      # Main single-page application UI
-│
-├── components/                       # React UI Components
-│   ├── widgets/                      # Fixed Widget Library
-│   │   ├── BarChartWidget.tsx        # Recharts responsive bar chart
-│   │   ├── DataTableWidget.tsx       # Paginated, searchable tabular audit view
-│   │   ├── LineChartWidget.tsx       # Recharts chronological line/area chart
-│   │   ├── MetricCardWidget.tsx      # KPI executive summary card
-│   │   └── PieChartWidget.tsx        # Recharts categorical distribution ring
-│   ├── DashboardRenderer.tsx         # Pure specification-to-widget orchestrator
-│   ├── FileUpload.tsx                # Drag-and-drop CSV uploader
-│   ├── PipelineProgress.tsx          # Real-time multi-stage status indicator
-│   └── PromptInput.tsx               # Natural language prompt query bar
-│
-├── docs/                             # In-depth architectural & implementation documentation
-│   └── technical-implementation-guide.md
-│
-├── lib/                              # Shared Core Libraries & Utilities
-│   ├── server/                       # Server-Only Modules
-│   │   ├── fallback.ts               # Deterministic fallback engine (<= 5 widgets)
-│   │   └── validator.ts              # Pure, deterministic Schema Validator
-│   ├── aggregations.ts               # Mathematical calculation & grouping engine
-│   ├── column-utils.ts               # Case-insensitive column matching & type detection
-│   ├── csv-analyzer.ts               # Dataset profiling, type inference & sample extraction
-│   ├── gemini-schema.ts              # Structured response schema for Gemini API
-│   ├── prompt-builder.ts             # System prompt & structured retry prompt builder
-│   └── types.ts                      # Universal TypeScript interfaces & enums
-│
-├── public/                           # Static Assets & Test Fixtures
-│   └── fixtures/                     # Standard CSV benchmark datasets
-│       ├── ecommerce_orders.csv
-│       ├── saas_metrics.csv
-│       └── sales_trends.csv
-│
-├── scripts/                          # Automated Verification & Regression Test Suites
-│   ├── test-aggregations.ts          # Unit tests for mathematical aggregation functions
-│   ├── test-analyzer.ts              # Unit tests for CSV analyzer & type inference
-│   ├── test-api-route.ts             # API route orchestration & fallback verification
-│   ├── test-live-gemini.ts           # Real Gemini API connectivity & structured schema verification
-│   ├── test-phase5-scenarios.ts      # Multi-scenario retry loop & fallback test suite
-│   ├── test-phase6-e2e.ts            # Complete end-to-end multi-fixture verification
-│   ├── test-validator-and-fallback.ts# Validator edge-case & fallback completeness tests
-│   └── verify-all-fixtures-qa.ts     # Comprehensive QA & semantic aggregation regression test
-│
-├── AGENTS.md                         # This file (AI Assistant & Contributor Guide)
-├── README.md                         # Public repository overview & quickstart
-├── package.json                      # Project dependencies and script shortcuts
-└── tsconfig.json                     # TypeScript compiler configuration
+```mermaid
+flowchart TD
+    A[question + analysis] --> B[buildQueryPrompt]
+    B --> C[Gemini + querySpecSchema]
+    C --> D{answerable == false?}
+    D -->|yes| E[refuse, explain what is missing]
+    D -->|no| F[normalizeQuerySpec]
+    F --> G{validateQuerySpec}
+    G -->|valid| H[return plan only]
+    G -->|invalid| I[one structured retry]
+    I -->|still invalid| J[report: could not interpret]
+    H --> K[executeQuery runs client-side over real rows]
 ```
 
----
-
-## 5. Important Module Interactions
-
-| From Module | To Module | Purpose / Relationship |
-| :--- | :--- | :--- |
-| `app/page.tsx` | `lib/csv-analyzer.ts` | Profiles uploaded CSV on client side prior to API dispatch. |
-| `app/page.tsx` | `/api/generate-dashboard` | Sends prompt + `CSVAnalysisResult` to obtain validated spec. |
-| `app/page.tsx` | `components/DashboardRenderer.tsx`| Passes validated spec and raw data for presentation. |
-| `api/generate-dashboard` | `lib/prompt-builder.ts` | Constructs system prompt and structured retry prompts. |
-| `api/generate-dashboard` | `lib/server/validator.ts` | Validates Gemini candidate output. |
-| `api/generate-dashboard` | `lib/server/fallback.ts` | Fallback safeguard if Gemini fails or exhausts retries. |
-| `components/widgets/*` | `lib/aggregations.ts` | Calculates metrics, groups rows, and formats values for display. |
+**This route returns no numbers.** It has deliberately no deterministic fallback: guessing at
+an unparseable question would manufacture exactly the confident-wrong-answer the design
+exists to prevent.
 
 ---
 
-## 6. Strict Project Invariants (Must Never Be Broken)
+## 4. Why normalizers exist
 
-1. **No Code Generation**: Under no circumstances should an LLM prompt request or accept raw TypeScript, JSX, or HTML.
-2. **Schema Invariant**: Every widget must have a non-empty `type`, `title`, and `reasoning`.
-3. **Column Invariant**: Widgets must reference only valid columns existing in `analysis.columns`.
-4. **Widget Count Invariant**: Generated dashboards must contain between **1 and 5 widgets**.
-5. **Single Retry Only**: The API route allows at most **one** self-correction retry before falling back to the deterministic fallback engine.
-6. **No Client Side Spec Mutations**: `DashboardRenderer` must never modify or inject widgets; what the server validates is what the client renders.
-7. **Semantic Aggregation Guard**: Rate and percentage columns must use `avg` aggregation. Titles indicating averages must never use `sum` aggregations.
-8. **Architectural Evolution**
+Model mistakes fall into two classes, and conflating them wastes retries and degrades demos.
 
-The invariants above define the architecture of the current MVP and should be preserved during routine development, bug fixes, refactoring, maintenance, and incremental feature additions.
+**Genuine design errors** — a hallucinated column, a categorical column on a numeric axis.
+Only the model can resolve these, so they go through the retry loop.
 
-However, these rules are **not intended to permanently freeze the project's architecture**.
+**Mechanically unambiguous contradictions** — exactly one sensible repair exists. These are
+fixed in code, before validation:
 
-If the user explicitly requests a major redesign, a new product direction, or a significant expansion of capabilities, architectural evolution is appropriate.
+| Normalizer | Repairs |
+|---|---|
+| `spec-normalizer.ts` | Title/aggregation contradictions (*"Average …"* + `sum`); duplicate widgets; column names resolved to exact dataset casing |
+| `query-normalizer.ts` | A `scope: "per_group"` query missing its `groupBy`, when the user named a real column in their question |
 
-In such cases:
+Each was added in response to an **observed live failure**, not speculatively. The
+title/aggregation case caused the headline demo to fall back to a heuristic dashboard twice
+in a row; prompt hardening alone did not fix it. The casing case passed validation and then
+rendered empty charts, reporting nothing.
 
-- Clearly explain why the existing architecture should evolve.
-- Describe the proposed architectural changes and their impact.
-- Preserve existing principles where they continue to provide value.
-- Prefer deliberate, well-justified evolution over unnecessary rewrites.
-- Clearly distinguish between extending the current MVP and creating a new major version of the project.
-
-The objective is to protect the architecture from accidental drift during normal development while allowing intentional evolution when the project's goals change.
+Rules for adding a normalizer: the repair must be deterministic, must have exactly one
+defensible outcome, must run **before** validation, and must be logged so it is auditable.
+Anything requiring judgement belongs in the retry loop instead.
 
 ---
 
-## 7. Extension Guide
+## 5. Repository structure
 
-### How to Add a New Widget Type (e.g., `scatter_plot`)
-
-To safely introduce a new widget without breaking existing contracts:
-
-1. **Update Types** (`lib/types.ts`):
-   * Add `"scatter_plot"` to `WidgetType`.
-   * Define `ScatterPlotWidgetSpec` extending `BaseWidgetSpec` with required fields (e.g., `x_column: string`, `y_column: string`).
-   * Add `ScatterPlotWidgetSpec` to the `WidgetSpec` union.
-2. **Update Response Schema** (`lib/gemini-schema.ts`):
-   * Add `"scatter_plot"` to the `type` enum.
-   * Add any specific property requirements under widget properties.
-3. **Update Prompt Builder** (`lib/prompt-builder.ts`):
-   * Document the new widget's purpose, rules, and required fields in `buildSystemPrompt()`.
-4. **Update Schema Validator** (`lib/server/validator.ts`):
-   * Add `"scatter_plot"` to `VALID_WIDGET_TYPES`.
-   * Add a `case "scatter_plot":` block verifying field presence, column existence, and numeric type checks.
-5. **Create UI Component** (`components/widgets/ScatterPlotWidget.tsx`):
-   * Create self-contained, responsive card component with empty/error state handling and reasoning tooltip.
-6. **Register in Dashboard Renderer** (`components/DashboardRenderer.tsx`):
-   * Import and add `case "scatter_plot":` in the widget switch statement.
-7. **Update Fallback & Tests**:
-   * Add unit tests in `scripts/test-validator-and-fallback.ts` and `scripts/test-phase6-e2e.ts`.
+```
+├── app/
+│   ├── api/generate-dashboard/route.ts   # orchestration only, no domain logic
+│   ├── api/synthesize-dataset/route.ts
+│   ├── api/query-data/route.ts
+│   ├── globals.css · layout.tsx · page.tsx
+├── components/
+│   ├── CsvUploader.tsx                   # upload, fixtures, provenance label, download
+│   ├── DashboardRenderer.tsx             # spec → widgets, read-only
+│   ├── DatasetSchemaViewer.tsx
+│   ├── PipelineStatusIndicator.tsx
+│   ├── PromptInput.tsx
+│   ├── QueryPanel.tsx                    # question UI; renders answer + the plan
+│   └── widgets/
+│       ├── BarChartWidget.tsx · LineChartWidget.tsx · PieChartWidget.tsx
+│       ├── MetricCardWidget.tsx · DataTableWidget.tsx
+│       └── WidgetCard.tsx                # shared shell + reasoning caption
+├── lib/
+│   ├── aggregations.ts                   # dashboard arithmetic + chronological ordering
+│   ├── query-executor.ts                 # query arithmetic
+│   ├── csv-analyzer.ts · csv-serializer.ts · column-utils.ts
+│   ├── prompt-builder.ts                 # every prompt in the system
+│   ├── gemini-schema.ts · synthesis-schema.ts · query-schema.ts
+│   ├── request-spec.ts                   # explicit user requirements from the prompt
+│   ├── types.ts
+│   └── server/
+│       ├── validator.ts · spec-normalizer.ts · fallback.ts
+│       ├── dataset-validator.ts · dataset-fallback.ts
+│       ├── query-validator.ts · query-normalizer.ts
+│       └── gemini-client.ts              # model chain + failover
+├── public/fixtures/                      # sales_trends · saas_metrics · ecommerce_orders
+├── scripts/                              # test suites
+└── docs/
+    ├── technical-implementation-guide.md # phase-by-phase engineering record
+    └── demo-script.md                    # presentation runbook
+```
 
 ---
 
-### How to Add a New Aggregation Method (e.g., `median`)
+## 6. Key module relationships
 
-1. **Update Types** (`lib/types.ts`): Add `"median"` to `MetricAggregation`.
-2. **Update Aggregation Engine** (`lib/aggregations.ts`): Implement `calculateMedian(...)` and add `"median"` handling in `calculateAggregation(...)`.
-3. **Update Schema & Validator**:
-   * Add `"median"` to `VALID_AGGREGATIONS` in `lib/server/validator.ts`.
-   * Add `"median"` to `gemini-schema.ts` enum.
-4. **Update Prompt Builder** (`lib/prompt-builder.ts`): Inform Gemini when `median` is preferred.
-5. **Add Tests** (`scripts/test-aggregations.ts`): Verify mathematical correctness with even/odd row counts.
+| From | To | Why |
+|---|---|---|
+| `app/page.tsx` | `/api/synthesize-dataset` | Only when no dataset is loaded |
+| `app/page.tsx` | `/api/generate-dashboard` | Sends prompt + analysis + CSV |
+| `QueryPanel` | `/api/query-data` → `query-executor` | Model plans; the panel executes locally |
+| all three routes | `server/gemini-client` | Shared model chain and failover |
+| routes | `prompt-builder` | No prompt text lives in a route |
+| routes | normalizer → validator | Always in that order |
+| widgets | `lib/aggregations` | All displayed numbers |
 
 ---
 
-## 8. Testing & Quality Assurance
+## 7. Extension guides
 
-All test suites are located in `scripts/` and run using `npx tsx`:
+### Adding a widget type (e.g. `scatter_plot`)
+
+1. `lib/types.ts` — add to `WidgetType`, define its spec interface, add to the `WidgetSpec` union.
+2. `lib/gemini-schema.ts` — extend the `type` enum and any new properties.
+3. `lib/prompt-builder.ts` — document its purpose and required fields in `buildSystemPrompt`.
+4. `lib/server/validator.ts` — add to `VALID_WIDGET_TYPES` and add a `case` verifying fields,
+   column existence, and type compatibility.
+5. `components/widgets/ScatterPlotWidget.tsx` — self-contained, with an empty state.
+6. `components/DashboardRenderer.tsx` — add the `case`.
+7. Consider `lib/server/fallback.ts` and add tests to `scripts/test-validator-and-fallback.ts`.
+
+### Adding an aggregation (e.g. `median`)
+
+1. `lib/types.ts` — add to `MetricAggregation`.
+2. `lib/aggregations.ts` and `lib/query-executor.ts` — implement it in **both**.
+3. `lib/server/validator.ts` and `lib/server/query-validator.ts` — add to the valid lists.
+4. `lib/gemini-schema.ts` and `lib/query-schema.ts` — extend both enums.
+5. `lib/server/spec-normalizer.ts` — add a title hint if the word implies it.
+6. Tests in `scripts/test-aggregations.ts` and `scripts/test-query.ts`.
+
+### Working on model configuration
+
+Resolve the model chain via `getModelChain()` / `getPrimaryModel()` — **never** capture it in a
+module-level constant. ES imports are hoisted above calls like `loadEnvConfig()`, so a
+constant reads `process.env` before `.env.local` has loaded and silently ignores the override.
+That bug existed and was invisible: setting `GEMINI_MODEL` appeared to work while changing
+nothing.
+
+---
+
+## 8. Testing
 
 ```bash
-# 1. Unit Tests: Aggregations and mathematical utilities
-npx tsx scripts/test-aggregations.ts
-
-# 2. Unit Tests: CSV profiling and type inference
-npx tsx scripts/test-analyzer.ts
-
-# 3. Validation & Fallback Test Suite (21 test cases)
-npx tsx scripts/test-validator-and-fallback.ts
-
-# 4. Phase 5 Gemini Scenarios (First-pass, retry, fallback)
-npx tsx scripts/test-phase5-scenarios.ts
-
-# 5. Full End-to-End Multi-Dataset Verification (20 assertions)
-npx tsx scripts/test-phase6-e2e.ts
-
-# 6. Comprehensive Cross-Fixture QA Regression Suite
-npx tsx scripts/verify-all-fixtures-qa.ts
-
-# 7. Production Next.js Type Check & Build
-npm run build
+npm run test:unit        # 193 assertions, offline
+npm run build            # production build + type check
+npm run verify:model     # which models the key can currently reach
+npm run test:live        # live: prompt → dataset → dashboard (uses quota)
 ```
 
-> **Requirement**: Any PR or architectural change must pass `npm run build` and all scripts in `scripts/` with 100% success rate before merging.
+Any change should keep `npm run test:unit` and `npm run build` green.
+
+**Testing conventions worth preserving:**
+
+- Assert against **independently computed expectations**, not against what the implementation
+  returns. The query suite recomputes totals from the fixture directly.
+- Test what must *not* happen, not only what must. The normalizer suites assert the cases
+  where nothing should be rewritten — that is where over-eager repair would hide.
+- Offline suites must not require an API key. Live behaviour belongs in `test-live-*`.
 
 ---
 
-## 9. Current Project Status
+## 9. Practical notes
 
-* **Status**: Production-Ready / MVP Complete (Phases 1 through 6 fully implemented and verified).
-* **Build State**: Next.js 14 production build (`npm run build`) passes with zero TypeScript errors or warnings.
-* **Reliability Layer**: 100% verified across direct Gemini generation, single structured self-correction retry, and deterministic fallback paths.
-* **Semantic Fidelity**: Mathematical consistency guardrails active and verified across all sample fixtures.
+- **Failures are silent by design.** Every route catches model errors and returns HTTP 200
+  with a deterministic fallback. A wrong model id, an exhausted quota, or a dead network all
+  look like a working app. When something seems off, check `source` in the response and the
+  server logs before assuming the code is wrong.
+- **Free-tier quota is 20 requests/day per model.** One full demo run costs about four.
+- **`.env.local` is gitignored** and holds the key. Never read, print, or commit it.
 
 ---
 
-## 10. Important References
+## 10. References
 
-* [README.md](file:///d:/Generative%20UI%20Engine/README.md) — Quickstart, environment setup, and visual demo workflow.
-* [docs/technical-implementation-guide.md](file:///d:/Generative%20UI%20Engine/docs/technical-implementation-guide.md) — Comprehensive phase-by-phase engineering ledger documenting every function, trade-off, and verified test result.
+- [README.md](README.md) — overview, quickstart, reliability model
+- [docs/technical-implementation-guide.md](docs/technical-implementation-guide.md) — phase-by-phase record
+- [docs/demo-script.md](docs/demo-script.md) — presentation runbook
