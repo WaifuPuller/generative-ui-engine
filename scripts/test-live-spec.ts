@@ -1,6 +1,6 @@
 import { loadEnvConfig } from "@next/env";
 import { POST as synthesizePOST } from "../app/api/synthesize-dataset/route";
-import { GEMINI_MODEL } from "../lib/server/gemini-client";
+import { getPrimaryModel } from "../lib/server/gemini-client";
 
 loadEnvConfig(process.cwd());
 
@@ -33,7 +33,7 @@ async function main() {
   console.log("==================================================");
   console.log("   LIVE USER-SPECIFICATION VERIFICATION           ");
   console.log("==================================================\n");
-  console.log(`Model: ${GEMINI_MODEL}`);
+  console.log(`Model: ${getPrimaryModel()}`);
   console.log(`Prompt: "${PROMPT}"\n`);
 
   const res = await synthesizePOST(

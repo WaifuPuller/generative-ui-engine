@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 import { buildQueryPrompt, buildQueryRetryPrompt } from "@/lib/prompt-builder";
 import { querySpecSchema } from "@/lib/query-schema";
 import { validateQuerySpec } from "@/lib/server/query-validator";
-import { extractResponseText, GEMINI_MODEL } from "@/lib/server/gemini-client";
+import { extractResponseText, generateWithFailover } from "@/lib/server/gemini-client";
 import { CSVAnalysisResult, QuerySpec, QueryValidationError } from "@/lib/types";
 
 export interface QueryDataResponse {
@@ -71,8 +71,7 @@ export async function POST(req: Request) {
   // ---------------------------------------------------------------
   let firstPass: any = null;
   try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response } = await generateWithFailover(ai, {
       contents: buildQueryPrompt(question, analysis),
       config: {
         responseMimeType: "application/json",
@@ -128,8 +127,7 @@ export async function POST(req: Request) {
 
   let retryPass: any = null;
   try {
-    const retryResponse = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response: retryResponse } = await generateWithFailover(ai, {
       contents: buildQueryRetryPrompt(question, firstPass, firstValidation.errors, analysis),
       config: {
         responseMimeType: "application/json",

@@ -8,7 +8,7 @@ import {
   getDateColumns,
   getNumericColumns,
 } from "../lib/column-utils";
-import { GEMINI_MODEL } from "../lib/server/gemini-client";
+import { getPrimaryModel } from "../lib/server/gemini-client";
 
 loadEnvConfig(process.cwd());
 
@@ -44,7 +44,7 @@ async function main() {
     console.error("FATAL: GEMINI_API_KEY not configured.");
     process.exit(1);
   }
-  console.log(`Model: ${GEMINI_MODEL}`);
+  console.log(`Model: ${getPrimaryModel()}`);
   console.log(`Prompt: "${PROMPT}"\n`);
 
   // ---- Stage 1: synthesize a dataset from the prompt alone --------------

@@ -6,7 +6,7 @@ import { buildRetryPrompt, buildSystemPrompt } from "@/lib/prompt-builder";
 import { generateDeterministicFallback } from "@/lib/server/fallback";
 import { validateDashboardSpec } from "@/lib/server/validator";
 import { normalizeDashboardSpec, SpecNormalization } from "@/lib/server/spec-normalizer";
-import { extractResponseText, GEMINI_MODEL } from "@/lib/server/gemini-client";
+import { extractResponseText, generateWithFailover } from "@/lib/server/gemini-client";
 import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
 
 export interface GenerateDashboardResponse {
@@ -72,8 +72,7 @@ export async function POST(req: Request) {
   let firstPassSpec: any = null;
 
   try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response } = await generateWithFailover(ai, {
       contents: initialPrompt,
       config: {
         responseMimeType: "application/json",
@@ -137,8 +136,7 @@ export async function POST(req: Request) {
 
   let retrySpec: any = null;
   try {
-    const retryResponse = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response: retryResponse } = await generateWithFailover(ai, {
       contents: retryPrompt,
       config: {
         responseMimeType: "application/json",

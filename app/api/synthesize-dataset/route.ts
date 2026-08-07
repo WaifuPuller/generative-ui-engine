@@ -9,7 +9,7 @@ import {
   validateAnalyzedDataset,
   validateSyntheticDataset,
 } from "@/lib/server/dataset-validator";
-import { extractResponseText, GEMINI_MODEL } from "@/lib/server/gemini-client";
+import { extractResponseText, generateWithFailover } from "@/lib/server/gemini-client";
 import { DatasetRequirements, parseDatasetRequirements } from "@/lib/request-spec";
 import {
   CSVAnalysisResult,
@@ -140,8 +140,7 @@ export async function POST(req: Request) {
   // ---------------------------------------------------------------
   let firstPass: any = null;
   try {
-    const response = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response } = await generateWithFailover(ai, {
       contents: buildSynthesisPrompt(userPrompt, requirements),
       config: {
         responseMimeType: "application/json",
@@ -182,8 +181,7 @@ export async function POST(req: Request) {
 
   let retryPass: any = null;
   try {
-    const retryResponse = await ai.models.generateContent({
-      model: GEMINI_MODEL,
+    const { response: retryResponse } = await generateWithFailover(ai, {
       contents: buildSynthesisRetryPrompt(userPrompt, firstCheck.errors, requirements),
       config: {
         responseMimeType: "application/json",

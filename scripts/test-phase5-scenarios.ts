@@ -6,7 +6,7 @@ import { buildRetryPrompt, buildSystemPrompt } from "../lib/prompt-builder";
 import { generateDeterministicFallback } from "../lib/server/fallback";
 import { validateDashboardSpec } from "../lib/server/validator";
 import { GoogleGenAI } from "@google/genai";
-import { GEMINI_MODEL } from "../lib/server/gemini-client";
+import { getPrimaryModel } from "../lib/server/gemini-client";
 
 let totalTests = 0;
 let passedTests = 0;
@@ -52,7 +52,7 @@ async function runPhase5Tests() {
     try {
       const ai = new GoogleGenAI({ apiKey });
       const res = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+        model: getPrimaryModel(),
         contents: systemPrompt,
         config: {
           responseMimeType: "application/json",
@@ -160,7 +160,7 @@ async function runPhase5Tests() {
     try {
       const ai = new GoogleGenAI({ apiKey });
       const retryRes = await ai.models.generateContent({
-        model: GEMINI_MODEL,
+        model: getPrimaryModel(),
         contents: retryPrompt,
         config: {
           responseMimeType: "application/json",

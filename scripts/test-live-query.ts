@@ -5,7 +5,7 @@ import { loadEnvConfig } from "@next/env";
 import { parseAndAnalyzeCSV } from "../lib/csv-analyzer";
 import { POST as queryPOST } from "../app/api/query-data/route";
 import { executeQuery } from "../lib/query-executor";
-import { GEMINI_MODEL } from "../lib/server/gemini-client";
+import { getPrimaryModel } from "../lib/server/gemini-client";
 
 loadEnvConfig(process.cwd());
 
@@ -34,7 +34,7 @@ async function main() {
   console.log("==================================================");
   console.log("   LIVE NATURAL-LANGUAGE QUERY VERIFICATION       ");
   console.log("==================================================\n");
-  console.log(`Model: ${GEMINI_MODEL}\n`);
+  console.log(`Model: ${getPrimaryModel()}\n`);
 
   if (!process.env.GEMINI_API_KEY) {
     console.error("FATAL: GEMINI_API_KEY not configured.");
