@@ -2,6 +2,7 @@ import {
   inferAggregationFromTitle,
   normalizeDashboardSpec,
 } from "../lib/server/spec-normalizer";
+import { CSVAnalysisResult } from "../lib/types";
 
 let passed = 0;
 let total = 0;
@@ -111,6 +112,72 @@ const differentAgg = normalizeDashboardSpec<any>({
   ],
 });
 assert(differentAgg.spec.widgets.length === 2, "Same column with a different aggregation is NOT a duplicate");
+
+console.log("\n--- 3b. COLUMN CASING RESOLUTION ---");
+const analysis: CSVAnalysisResult = {
+  columns: ["Month", "Revenue", "Category", "Profit"],
+  columnTypes: { Month: "date", Revenue: "numeric", Category: "categorical", Profit: "numeric" },
+  sampleRows: [],
+  totalRows: 10,
+};
+
+// The silent-empty-chart bug: validation passed on "revenue", then row["revenue"] was
+// undefined for every row and the widget rendered blank.
+const miscased = normalizeDashboardSpec<any>(
+  {
+    title: "D",
+    widgets: [
+      { type: "line_chart", title: "Trend", reasoning: "r", x_column: "month", y_column: "revenue" },
+    ],
+  },
+  analysis
+);
+assert(miscased.spec.widgets[0].x_column === "Month", "Lowercase x_column resolved to dataset casing");
+assert(miscased.spec.widgets[0].y_column === "Revenue", "Lowercase y_column resolved to dataset casing");
+assert(miscased.normalizations.length === 2, "Each resolved column is reported");
+
+const miscasedMetric = normalizeDashboardSpec<any>(
+  {
+    title: "D",
+    widgets: [{ type: "metric_card", title: "Total Revenue", reasoning: "r", column: "REVENUE", aggregation: "sum" }],
+  },
+  analysis
+);
+assert(miscasedMetric.spec.widgets[0].column === "Revenue", "Uppercase metric column resolved");
+
+const miscasedTable = normalizeDashboardSpec<any>(
+  {
+    title: "D",
+    widgets: [{ type: "data_table", title: "T", reasoning: "r", columns: ["month", "PROFIT", "Category"] }],
+  },
+  analysis
+);
+assert(
+  JSON.stringify(miscasedTable.spec.widgets[0].columns) === JSON.stringify(["Month", "Profit", "Category"]),
+  "Data table column list resolved element-wise"
+);
+assert(miscasedTable.normalizations.length === 2, "Already-correct entries are not reported as changes");
+
+const unknownCol = normalizeDashboardSpec<any>(
+  {
+    title: "D",
+    widgets: [{ type: "line_chart", title: "T", reasoning: "r", x_column: "Month", y_column: "Ghost" }],
+  },
+  analysis
+);
+assert(
+  unknownCol.spec.widgets[0].y_column === "Ghost",
+  "Genuinely unknown columns are left untouched for the validator to reject"
+);
+
+const noAnalysis = normalizeDashboardSpec<any>({
+  title: "D",
+  widgets: [{ type: "line_chart", title: "T", reasoning: "r", x_column: "month", y_column: "revenue" }],
+});
+assert(
+  noAnalysis.spec.widgets[0].x_column === "month",
+  "Without an analysis, column casing is left alone"
+);
 
 console.log("\n--- 4. MALFORMED INPUT SAFETY ---");
 assert(normalizeDashboardSpec(null).normalizations.length === 0, "Null spec returned untouched");

@@ -296,7 +296,15 @@ export function validateDashboardSpec(
             widgetIndex: idx,
             field: "aggregation",
           });
-        } else if (effectiveAgg === "sum" && /^(average|avg)\b/i.test(widget.title.trim())) {
+          // A missing title is already reported above, but this branch must not assume it:
+          // widget.title.trim() on a missing title throws, and validateDashboardSpec is
+          // called outside any try/catch, so the exception would escape as an HTTP 500 and
+          // break the zero-crash guarantee this validator exists to uphold.
+        } else if (
+          effectiveAgg === "sum" &&
+          typeof widget.title === "string" &&
+          /^(average|avg)\b/i.test(widget.title.trim())
+        ) {
           errors.push({
             code: "TITLE_AGGREGATION_MISMATCH",
             message: `MetricCardWidget at index ${idx} has title '${widget.title}' denoting an average, but specifies aggregation 'sum'. Use aggregation 'avg' or adjust the title.`,

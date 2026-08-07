@@ -12,7 +12,11 @@ import {
   AreaChart,
 } from "recharts";
 import WidgetCard from "./WidgetCard";
-import { aggregateByGroup, formatMetricValue } from "@/lib/aggregations";
+import {
+  aggregateByGroup,
+  formatMetricValue,
+  sortGroupsChronologically,
+} from "@/lib/aggregations";
 
 export interface LineChartWidgetProps {
   title: string;
@@ -38,8 +42,12 @@ export default function LineChartWidget({
     if (!data || data.length === 0 || !x_column || !y_column) {
       return [];
     }
-    // Aggregate values for each x_column group to prevent duplicate keys
-    return aggregateByGroup(data, x_column, y_column, "sum");
+    // Aggregate values for each x_column group to prevent duplicate keys, then order them
+    // in time. A line chart implies a sequence, so plotting groups in source-file order
+    // draws a trend that runs backwards whenever the CSV is not already sorted.
+    return sortGroupsChronologically(
+      aggregateByGroup(data, x_column, y_column, "sum")
+    );
   }, [data, x_column, y_column]);
 
   const isEmpty = !isMounted || chartData.length === 0;

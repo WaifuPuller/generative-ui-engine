@@ -227,6 +227,56 @@ const emptyDataTableSpec = {
 const emptyDataTableResult = validateDashboardSpec(emptyDataTableSpec, salesAnalysis);
 assert(!emptyDataTableResult.valid && emptyDataTableResult.errors[0]?.code === "EMPTY_COLUMNS_LIST", "Empty DataTable columns list rejected with EMPTY_COLUMNS_LIST");
 
+// Test 1.10: A metric_card with no title must not crash the validator.
+// The title/aggregation consistency check called widget.title.trim() unguarded, and
+// validateDashboardSpec is invoked outside any try/catch in the API route, so this escaped
+// as an HTTP 500 and broke the zero-crash guarantee.
+const titlelessMetricSpec = {
+  title: "Missing Widget Title",
+  widgets: [
+    {
+      type: "metric_card",
+      reasoning: "No title supplied at all",
+      column: "Revenue",
+      aggregation: "sum",
+    },
+  ],
+};
+let titlelessResult: any = null;
+let titlelessThrew = false;
+try {
+  titlelessResult = validateDashboardSpec(titlelessMetricSpec, salesAnalysis);
+} catch {
+  titlelessThrew = true;
+}
+assert(!titlelessThrew, "metric_card with a missing title does not throw");
+assert(
+  !!titlelessResult && !titlelessResult.valid,
+  "metric_card with a missing title is reported invalid rather than crashing"
+);
+assert(
+  !!titlelessResult &&
+    titlelessResult.errors.some((e: any) => e.code === "MISSING_REQUIRED_FIELD" && e.field === "title"),
+  "Missing widget title is reported as MISSING_REQUIRED_FIELD"
+);
+
+// Same guard, with a non-string title.
+let nonStringThrew = false;
+try {
+  validateDashboardSpec(
+    {
+      title: "Non-string widget title",
+      widgets: [
+        { type: "metric_card", title: 42, reasoning: "r", column: "Revenue", aggregation: "sum" },
+      ],
+    },
+    salesAnalysis
+  );
+} catch {
+  nonStringThrew = true;
+}
+assert(!nonStringThrew, "metric_card with a non-string title does not throw");
+
 console.log("\n--- 2. FALLBACK ENGINE UNIT TESTS ---");
 
 // Test 2.1: Fallback generation on sales_trends.csv

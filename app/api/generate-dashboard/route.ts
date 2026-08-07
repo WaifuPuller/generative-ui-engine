@@ -100,7 +100,7 @@ export async function POST(req: Request) {
   // Normalizing first means an unambiguous contradiction (e.g. an "Average ..." title
   // declaring aggregation "sum") is repaired in code rather than spending a retry — and
   // rather than degrading to a generic fallback when the model repeats the mistake.
-  const firstNormalized = normalizeDashboardSpec(firstPassSpec);
+  const firstNormalized = normalizeDashboardSpec(firstPassSpec, analysis);
   if (firstNormalized.normalizations.length > 0) {
     console.info(
       `[GenerateDashboard API] Applied ${firstNormalized.normalizations.length} deterministic normalization(s):`,
@@ -162,7 +162,7 @@ export async function POST(req: Request) {
   }
 
   // STEP 4: Normalize and validate retry output
-  const retryNormalized = normalizeDashboardSpec(retrySpec);
+  const retryNormalized = normalizeDashboardSpec(retrySpec, analysis);
   retrySpec = retryNormalized.spec;
 
   const retryValidation = validateDashboardSpec(retrySpec, analysis);

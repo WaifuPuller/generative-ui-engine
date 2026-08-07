@@ -1,4 +1,5 @@
-import { MetricAggregation } from "../types";
+import { CSVAnalysisResult, MetricAggregation } from "../types";
+import { findColumn } from "../column-utils";
 
 /**
  * Deterministic pre-validation normalizer.
@@ -62,7 +63,10 @@ export function inferAggregationFromTitle(title: string): MetricAggregation | nu
  * Returns a normalized copy of the spec plus a log of every change made.
  * Never throws: malformed input is returned untouched for the validator to reject.
  */
-export function normalizeDashboardSpec<T = any>(spec: T): NormalizationResult<T> {
+export function normalizeDashboardSpec<T = any>(
+  spec: T,
+  analysis?: CSVAnalysisResult
+): NormalizationResult<T> {
   const normalizations: SpecNormalization[] = [];
 
   if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
@@ -74,10 +78,61 @@ export function normalizeDashboardSpec<T = any>(spec: T): NormalizationResult<T>
     return { spec, normalizations };
   }
 
+  /**
+   * Rewrites a column reference to its exact dataset casing.
+   *
+   * The validator accepts "revenue" for a column named "Revenue" via a case-insensitive
+   * lookup, but it only ever checked existence — the original casing stayed in the spec.
+   * The renderer then does row["revenue"], gets undefined for every row, and draws a
+   * confident empty chart from a spec that "passed validation with 0 errors". Resolving the
+   * name here means a validated spec always addresses real fields.
+   */
+  const resolveColumn = (
+    value: any,
+    widgetIndex: number,
+    field: string
+  ): any => {
+    if (!analysis || typeof value !== "string" || value.trim() === "") return value;
+
+    const matched = findColumn(analysis, value);
+    // Leave unknown columns alone so the validator can report them properly.
+    if (!matched || matched === value) return value;
+
+    normalizations.push({
+      widgetIndex,
+      field,
+      from: value,
+      to: matched,
+      reason: `Column "${value}" resolved to "${matched}" to match the dataset's exact casing; the original would have read as empty at render time.`,
+    });
+    return matched;
+  };
+
   const widgets = source.widgets.map((widget: any, idx: number) => {
     if (!widget || typeof widget !== "object" || Array.isArray(widget)) {
       return widget;
     }
+
+    // Align every column reference before any type-specific handling.
+    let aligned = widget;
+    for (const field of ["x_column", "y_column", "column"]) {
+      if (typeof aligned[field] === "string") {
+        const resolved = resolveColumn(aligned[field], idx, field);
+        if (resolved !== aligned[field]) {
+          aligned = { ...aligned, [field]: resolved };
+        }
+      }
+    }
+    if (Array.isArray(aligned.columns)) {
+      const resolvedColumns = aligned.columns.map((col: any, colIdx: number) =>
+        resolveColumn(col, idx, `columns[${colIdx}]`)
+      );
+      if (resolvedColumns.some((c: any, i: number) => c !== aligned.columns[i])) {
+        aligned = { ...aligned, columns: resolvedColumns };
+      }
+    }
+    widget = aligned;
+
     if (widget.type !== "metric_card") {
       return widget;
     }
