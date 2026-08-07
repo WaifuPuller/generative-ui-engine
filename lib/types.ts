@@ -63,3 +63,26 @@ export interface DashboardSpec {
   title: string;
   widgets: WidgetSpec[];
 }
+
+export type ValidationErrorCode =
+  | "INVALID_DASHBOARD_STRUCTURE"
+  | "INVALID_WIDGET_COUNT"
+  | "INVALID_WIDGET_TYPE"
+  | "MISSING_REQUIRED_FIELD"
+  | "UNKNOWN_COLUMN"
+  | "INVALID_COLUMN_TYPE"
+  | "INVALID_AGGREGATION"
+  | "EMPTY_COLUMNS_LIST";
+
+export interface ValidationError {
+  code: ValidationErrorCode;
+  message: string;
+  widgetIndex?: number;
+  field?: string;
+}
+
+export interface ValidationResult {
+  valid: boolean;
+  errors: ValidationError[];
+}
+
