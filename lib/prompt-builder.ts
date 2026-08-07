@@ -1,4 +1,9 @@
-import { CSVAnalysisResult, DatasetValidationError, ValidationError } from "./types";
+import {
+  CSVAnalysisResult,
+  DatasetValidationError,
+  QueryValidationError,
+  ValidationError,
+} from "./types";
 import {
   DatasetRequirements,
   DEFAULT_ROW_COUNT,
@@ -101,6 +106,125 @@ ${formatted}
 Original user request: "${userPrompt || "Create a general executive business dataset."}"
 
 Generate the complete, corrected dataset now.`;
+}
+
+/**
+ * Constructs the prompt for translating a natural-language question into a QuerySpec.
+ *
+ * The model is told explicitly that it must not compute anything, because the failure mode
+ * being defended against is a confident, plausible, wrong number.
+ */
+export function buildQueryPrompt(
+  question: string,
+  analysis: CSVAnalysisResult
+): string {
+  const columnDescriptions = analysis.columns
+    .map((col) => `  - "${col}" (type: ${analysis.columnTypes[col] || "categorical"})`)
+    .join("\n");
+
+  const samplePreview = JSON.stringify(analysis.sampleRows.slice(0, 3), null, 2);
+
+  return `You are a query planner. You translate questions about a dataset into a structured calculation.
+
+### CRITICAL: YOU DO NOT ANSWER THE QUESTION
+You never calculate, estimate, or state a result. You only describe HOW the answer should be
+computed. Application code performs the arithmetic over the real rows. If you were to guess a
+number it would be wrong and would contradict the data on screen, so do not produce one — not
+in 'intent', not anywhere.
+
+### DATASET
+Total Rows: ${analysis.totalRows}
+Columns:
+${columnDescriptions}
+
+Sample Rows:
+${samplePreview}
+
+### USER QUESTION
+"${question.trim()}"
+
+### HOW TO BUILD THE QUERY
+0. ANSWERABLE (decide this FIRST): set 'answerable' to false if the dataset's columns do not
+   actually measure what was asked, and give 'unsupportedReason'. Do NOT substitute a
+   different column as a stand-in — answering "average employee satisfaction" with average
+   Profit is worse than admitting the dataset cannot answer. Only set it true when a listed
+   column genuinely measures the thing asked about.
+
+1. SCOPE (decide this SECOND — most common mistake):
+   - 'per_group' if the question contains WHICH, PER, BY, EACH, TOP, BEST, WORST, or names a
+     dimension to break down by. Then 'groupBy' is MANDATORY.
+       "Which month had the highest revenue?"  -> scope "per_group", groupBy the date column
+       "Average revenue by category"           -> scope "per_group", groupBy the category column
+       "Top 3 regions by profit"               -> scope "per_group", groupBy the region column
+   - 'overall' ONLY when a single figure across all rows is wanted.
+       "What is total profit?"                 -> scope "overall", no groupBy
+   If you choose 'per_group' without a 'groupBy', the query is rejected. If you wrongly choose
+   'overall' for a "which..." question, the user gets a grand total instead of an answer.
+
+2. COLUMN FIDELITY: 'metric', 'groupBy', and every filter column MUST exactly match a column
+   listed above: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Never invent columns.
+3. METRIC: must be a NUMERIC column. Required unless 'aggregation' is "count".
+   Use "count" when the user is asking how many rows/records/items — then omit 'metric'.
+4. AGGREGATION:
+   - "highest"/"largest"/"peak"/"maximum" of a value -> "max"
+   - "lowest"/"smallest"/"minimum" -> "min"
+   - "total"/"combined"/"altogether" -> "sum"
+   - "average"/"typical"/"per month on average" -> "avg"
+   - "how many" -> "count"
+5. SORT + LIMIT: for superlatives ("highest", "top 3", "worst"), set 'sort' and a small 'limit'.
+   Use "desc" for highest/most/top, "asc" for lowest/least/worst-performing.
+   - "which month had the highest burn" -> scope "per_group", groupBy the date column,
+     metric the burn column, aggregation "sum", sort "desc", limit 1
+6. FILTERS: only add filters the user actually asked for ("in 2024", "for the Sales team").
+   Match filter values to the sample data's formatting.
+7. INTENT: one short sentence restating the question. No numbers.
+
+Produce the query specification now.`;
+}
+
+/**
+ * Retry prompt for query planning, built from structured query validation errors.
+ */
+export function buildQueryRetryPrompt(
+  question: string,
+  failedSpec: any,
+  errors: QueryValidationError[],
+  analysis: CSVAnalysisResult
+): string {
+  const formatted = errors
+    .map((e, i) => `${i + 1}. [${e.code}]${e.field ? ` (field: "${e.field}")` : ""} ${e.message}`)
+    .join("\n");
+
+  const numericColumns = analysis.columns.filter(
+    (c) => analysis.columnTypes[c] === "numeric"
+  );
+
+  return `Your previous query specification failed validation with ${errors.length} error(s).
+
+### PREVIOUS FAILED SPECIFICATION
+${JSON.stringify(failedSpec, null, 2)}
+
+### VALIDATION ERRORS
+${formatted}
+
+### VALID COLUMNS
+All columns: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]
+NUMERIC columns (only these may be used as 'metric'): [${numericColumns.map((c) => `"${c}"`).join(", ")}]
+
+### CORRECTION RULES
+1. Fix every error above.
+2. 'metric', 'groupBy', and all filter columns must exactly match a listed column name.
+3. 'metric' must be one of the NUMERIC columns, unless 'aggregation' is "count" (then omit it).
+4. If 'scope' is "per_group" you MUST supply a valid 'groupBy' column. If the question asks
+   WHICH/PER/BY/TOP something, keep scope "per_group" and add the missing 'groupBy' — do not
+   downgrade to "overall", which would answer a different question than the one asked.
+5. If the dataset genuinely cannot answer this question, set 'answerable' to false rather than
+   substituting an unrelated column.
+6. Still do NOT compute or state any answer — only describe the calculation.
+
+Original question: "${question}"
+
+Generate the corrected query specification now.`;
 }
 
 /**

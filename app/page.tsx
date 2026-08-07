@@ -6,6 +6,7 @@ import DatasetSchemaViewer from "@/components/DatasetSchemaViewer";
 import PromptInput from "@/components/PromptInput";
 import PipelineStatusIndicator, { PipelineStage } from "@/components/PipelineStatusIndicator";
 import DashboardRenderer from "@/components/DashboardRenderer";
+import QueryPanel from "@/components/QueryPanel";
 import { parseAndAnalyzeCSV } from "@/lib/csv-analyzer";
 import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
 import type { GenerateDashboardResponse } from "./api/generate-dashboard/route";
@@ -429,6 +430,10 @@ export default function Home() {
               analysis={analysis}
               sampleRows={parsedRows.slice(0, 10)}
             />
+
+            {parsedRows.length > 0 && (
+              <QueryPanel analysis={analysis} data={parsedRows} disabled={isBusy} />
+            )}
           </section>
         )}
 
