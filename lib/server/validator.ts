@@ -6,7 +6,44 @@ import {
   ValidationResult,
   WidgetType,
 } from "../types";
-import { findColumn, getColumnType } from "../column-utils";
+import {
+  findColumn,
+  getCategoricalColumns,
+  getColumnType,
+  getDateColumns,
+  getNumericColumns,
+} from "../column-utils";
+
+/** A dashboard denser than this is rejected regardless of what the dataset could support. */
+const MAX_WIDGETS = 5;
+
+/** Target floor for a dataset rich enough to sustain a varied layout. */
+const TARGET_MIN_WIDGETS = 3;
+
+/**
+ * How many distinct widgets this dataset can actually sustain.
+ *
+ * A flat minimum cannot work: a dataset with one numeric column and no categories supports a
+ * KPI and a table and nothing else, so demanding three widgets would reject the only correct
+ * dashboard for it — including the one the deterministic fallback produces, which would then
+ * fail its own validator.
+ *
+ * This mirrors the opportunities generateDeterministicFallback draws on, so the floor is
+ * always achievable by construction.
+ */
+function computeMinimumWidgets(analysis: CSVAnalysisResult): number {
+  const numeric = getNumericColumns(analysis).length;
+  const dates = getDateColumns(analysis).length;
+  const categoricals = getCategoricalColumns(analysis).length;
+
+  let achievable = 1; // a data_table is always possible
+  if (numeric > 0) achievable++; // metric_card
+  if (dates > 0 && numeric > 0) achievable++; // line_chart
+  if (categoricals > 0 && numeric > 0) achievable++; // bar_chart
+  if (categoricals > 0) achievable++; // pie_chart
+
+  return Math.min(TARGET_MIN_WIDGETS, achievable);
+}
 
 const VALID_WIDGET_TYPES: WidgetType[] = [
   "line_chart",
@@ -69,16 +106,25 @@ export function validateDashboardSpec(
     return { valid: false, errors };
   }
 
-  if (spec.widgets.length === 0) {
+  // A structurally valid but sparse dashboard is the failure this guards against: weaker
+  // models sometimes return a single KPI card, which passes every other check and renders as
+  // a near-empty screen. Rejecting it sends the spec back through the retry loop, and if that
+  // also comes back thin the deterministic fallback produces a full layout instead.
+  const minWidgets = computeMinimumWidgets(analysis);
+
+  if (spec.widgets.length < minWidgets) {
     errors.push({
       code: "INVALID_WIDGET_COUNT",
-      message: "Dashboard must contain at least 1 widget (minimum: 1, maximum: 5).",
+      message:
+        spec.widgets.length === 0
+          ? `Dashboard must contain at least ${minWidgets} widget(s) (maximum: ${MAX_WIDGETS}).`
+          : `Dashboard contains only ${spec.widgets.length} widget(s); this dataset supports at least ${minWidgets}. Return ${minWidgets}-${MAX_WIDGETS} widgets covering different questions about the data.`,
       field: "widgets",
     });
-  } else if (spec.widgets.length > 5) {
+  } else if (spec.widgets.length > MAX_WIDGETS) {
     errors.push({
       code: "INVALID_WIDGET_COUNT",
-      message: `Dashboard exceeds the 5-widget maximum limit (received ${spec.widgets.length} widgets).`,
+      message: `Dashboard exceeds the ${MAX_WIDGETS}-widget maximum limit (received ${spec.widgets.length} widgets).`,
       field: "widgets",
     });
   }

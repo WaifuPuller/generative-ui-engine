@@ -112,9 +112,48 @@ const sixWidgetsSpec = {
 const sixWidgetsResult = validateDashboardSpec(sixWidgetsSpec, salesAnalysis);
 assert(!sixWidgetsResult.valid && sixWidgetsResult.errors.some((e) => e.code === "INVALID_WIDGET_COUNT"), "6 widgets strictly rejected with INVALID_WIDGET_COUNT (1-5 limit)");
 
-// Exactly 1 widget
+// A single widget over a rich dataset is structurally fine but renders as a near-empty
+// screen, so it is now rejected and sent back through the retry loop.
 const oneWidgetResult = validateDashboardSpec({ title: "Solo Widget", widgets: [validSpec.widgets[0]] }, salesAnalysis);
-assert(oneWidgetResult.valid, "Exactly 1 widget passes validation");
+assert(
+  !oneWidgetResult.valid && oneWidgetResult.errors.some((e) => e.code === "INVALID_WIDGET_COUNT"),
+  "1 widget over a rich dataset rejected as too sparse"
+);
+assert(
+  oneWidgetResult.errors.some((e) => /supports at least 3/.test(e.message)),
+  "Sparse-dashboard error states how many widgets the dataset supports"
+);
+
+// 3 widgets is the floor for a dataset with dates, numerics and categories.
+const threeWidgetResult = validateDashboardSpec(
+  { title: "Three", widgets: validSpec.widgets.slice(0, 3) },
+  salesAnalysis
+);
+assert(threeWidgetResult.valid, "3 widgets over a rich dataset passes validation");
+
+// The floor must adapt: a lone numeric column supports only a KPI and a table, so demanding
+// three would reject the only correct dashboard — including the fallback's own output.
+const sparseAnalysis: CSVAnalysisResult = {
+  columns: ["Revenue"],
+  columnTypes: { Revenue: "numeric" },
+  sampleRows: [{ Revenue: 100 }],
+  totalRows: 1,
+};
+const sparseSpec = {
+  title: "Minimal",
+  widgets: [
+    { type: "metric_card", title: "Total Revenue", reasoning: "KPI", column: "Revenue", aggregation: "sum" },
+    { type: "data_table", title: "Rows", reasoning: "Audit", columns: ["Revenue"] },
+  ],
+};
+assert(
+  validateDashboardSpec(sparseSpec, sparseAnalysis).valid,
+  "2 widgets accepted when the dataset cannot support more"
+);
+assert(
+  !validateDashboardSpec({ title: "Solo", widgets: [sparseSpec.widgets[0]] }, sparseAnalysis).valid,
+  "1 widget still rejected even on a sparse dataset (floor is 2 there)"
+);
 
 // Test 1.5: Disallowed / Unknown Widget Types
 const unknownTypeSpec = {
@@ -129,7 +168,12 @@ const unknownTypeSpec = {
   ],
 };
 const unknownTypeResult = validateDashboardSpec(unknownTypeSpec, salesAnalysis);
-assert(!unknownTypeResult.valid && unknownTypeResult.errors[0]?.code === "INVALID_WIDGET_TYPE", "Unsupported widget type ('gauge_chart') rejected with INVALID_WIDGET_TYPE");
+// Assert on the specific code rather than errors[0]: a single-widget spec now also collects
+// a sparseness error, and the order of unrelated errors is not part of the contract.
+assert(
+  !unknownTypeResult.valid && unknownTypeResult.errors.some((e) => e.code === "INVALID_WIDGET_TYPE"),
+  "Unsupported widget type ('gauge_chart') rejected with INVALID_WIDGET_TYPE"
+);
 
 // Test 1.6: Missing Reasoning on Widget
 const missingReasoningSpec = {
@@ -161,7 +205,10 @@ const hallucinatedColSpec = {
   ],
 };
 const hallucinatedColResult = validateDashboardSpec(hallucinatedColSpec, salesAnalysis);
-assert(!hallucinatedColResult.valid && hallucinatedColResult.errors[0]?.code === "UNKNOWN_COLUMN", "Hallucinated column rejected with UNKNOWN_COLUMN");
+assert(
+  !hallucinatedColResult.valid && hallucinatedColResult.errors.some((e) => e.code === "UNKNOWN_COLUMN"),
+  "Hallucinated column rejected with UNKNOWN_COLUMN"
+);
 
 // Test 1.8: Semantic Column Type Incompatibility
 // Using categorical column as y_column for LineChart
@@ -197,6 +244,7 @@ const invalidMetricTypeResult = validateDashboardSpec(invalidMetricTypeSpec, sal
 assert(!invalidMetricTypeResult.valid && invalidMetricTypeResult.errors.some((e) => e.code === "INVALID_COLUMN_TYPE"), "Sum aggregation on non-numeric column rejected with INVALID_COLUMN_TYPE");
 
 // MetricCard count over categorical column (Valid)
+// Padded to the sparseness floor so this isolates the aggregation rule, not widget count.
 const countMetricTypeSpec = {
   title: "Count Category",
   widgets: [
@@ -207,10 +255,12 @@ const countMetricTypeSpec = {
       column: "Category",
       aggregation: "count",
     },
+    validSpec.widgets[1],
+    validSpec.widgets[4],
   ],
 };
 const countMetricResult = validateDashboardSpec(countMetricTypeSpec, salesAnalysis);
-assert(countMetricResult.valid, "Count aggregation on categorical column is valid");
+assert(countMetricResult.valid, "Count aggregation on categorical column is valid", countMetricResult.errors);
 
 // Test 1.9: Empty DataTable columns array
 const emptyDataTableSpec = {
@@ -225,7 +275,10 @@ const emptyDataTableSpec = {
   ],
 };
 const emptyDataTableResult = validateDashboardSpec(emptyDataTableSpec, salesAnalysis);
-assert(!emptyDataTableResult.valid && emptyDataTableResult.errors[0]?.code === "EMPTY_COLUMNS_LIST", "Empty DataTable columns list rejected with EMPTY_COLUMNS_LIST");
+assert(
+  !emptyDataTableResult.valid && emptyDataTableResult.errors.some((e) => e.code === "EMPTY_COLUMNS_LIST"),
+  "Empty DataTable columns list rejected with EMPTY_COLUMNS_LIST"
+);
 
 // Test 1.10: A metric_card with no title must not crash the validator.
 // The title/aggregation consistency check called widget.title.trim() unguarded, and
