@@ -14,7 +14,7 @@ export const dashboardResponseSchema = {
     },
     widgets: {
       type: Type.ARRAY,
-      description: "Array of 1 to 5 visualization and KPI widgets.",
+      description: "Array of 1 to 5 visualization and KPI widgets. MUST NOT contain more than 5 widgets.",
       items: {
         type: Type.OBJECT,
         properties: {
@@ -27,7 +27,7 @@ export const dashboardResponseSchema = {
               "metric_card",
               "data_table",
             ],
-            description: "The widget component type.",
+            description: "The widget component type: line_chart, bar_chart, pie_chart, metric_card, or data_table.",
           },
           title: {
             type: Type.STRING,
@@ -52,7 +52,7 @@ export const dashboardResponseSchema = {
           aggregation: {
             type: Type.STRING,
             enum: ["sum", "avg", "count", "max", "min"],
-            description: "Aggregation method to compute metric value.",
+            description: "Aggregation method to compute metric value. MANDATORY for metric_card (sum, avg, count, max, or min).",
           },
           columns: {
             type: Type.ARRAY,

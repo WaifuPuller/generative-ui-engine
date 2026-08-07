@@ -1,110 +1,323 @@
 "use client";
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import Papa from "papaparse";
+import CsvUploader from "@/components/CsvUploader";
+import DatasetSchemaViewer from "@/components/DatasetSchemaViewer";
+import PromptInput from "@/components/PromptInput";
+import PipelineStatusIndicator, { PipelineStage } from "@/components/PipelineStatusIndicator";
 import DashboardRenderer from "@/components/DashboardRenderer";
-import { DashboardSpec } from "@/lib/types";
-
-// Hardcoded mock dataset for Phase 3 visual verification
-const MOCK_SALES_DATA = [
-  { Month: "2024-01", Category: "Electronics", Region: "North America", Revenue: 45000, Expenses: 32000, Profit: 13000, UnitsSold: 320 },
-  { Month: "2024-01", Category: "Clothing", Region: "North America", Revenue: 28000, Expenses: 19000, Profit: 9000, UnitsSold: 450 },
-  { Month: "2024-01", Category: "Home & Kitchen", Region: "North America", Revenue: 21000, Expenses: 15000, Profit: 6000, UnitsSold: 210 },
-  { Month: "2024-02", Category: "Electronics", Region: "North America", Revenue: 52000, Expenses: 35000, Profit: 17000, UnitsSold: 370 },
-  { Month: "2024-02", Category: "Clothing", Region: "North America", Revenue: 31000, Expenses: 20000, Profit: 11000, UnitsSold: 510 },
-  { Month: "2024-02", Category: "Home & Kitchen", Region: "North America", Revenue: 24000, Expenses: 16000, Profit: 8000, UnitsSold: 240 },
-  { Month: "2024-03", Category: "Electronics", Region: "Europe", Revenue: 48000, Expenses: 33000, Profit: 15000, UnitsSold: 340 },
-  { Month: "2024-03", Category: "Clothing", Region: "Europe", Revenue: 35000, Expenses: 22000, Profit: 13000, UnitsSold: 580 },
-  { Month: "2024-03", Category: "Home & Kitchen", Region: "Europe", Revenue: 26000, Expenses: 17000, Profit: 9000, UnitsSold: 260 },
-  { Month: "2024-04", Category: "Electronics", Region: "Europe", Revenue: 61000, Expenses: 39000, Profit: 22000, UnitsSold: 430 },
-  { Month: "2024-04", Category: "Clothing", Region: "Europe", Revenue: 39000, Expenses: 24000, Profit: 15000, UnitsSold: 620 },
-  { Month: "2024-04", Category: "Home & Kitchen", Region: "Europe", Revenue: 29000, Expenses: 19000, Profit: 10000, UnitsSold: 290 },
-];
-
-// Hardcoded mock dashboard specification covering all 5 widget types
-const MOCK_DASHBOARD_SPEC: DashboardSpec = {
-  title: "Executive Revenue & Operations Dashboard",
-  widgets: [
-    {
-      type: "metric_card",
-      title: "Total Revenue Generated",
-      column: "Revenue",
-      aggregation: "sum",
-      reasoning: "High-level headline KPI tracking gross top-line earnings across all product lines.",
-    },
-    {
-      type: "metric_card",
-      title: "Average Monthly Profit",
-      column: "Profit",
-      aggregation: "avg",
-      reasoning: "Evaluates standard monthly profitability to benchmark performance targets.",
-    },
-    {
-      type: "line_chart",
-      title: "Revenue Trajectory Over Time",
-      x_column: "Month",
-      y_column: "Revenue",
-      reasoning: "Month is a temporal field, so a continuous line chart effectively highlights monthly growth velocity.",
-    },
-    {
-      type: "bar_chart",
-      title: "Profitability by Product Category",
-      x_column: "Category",
-      y_column: "Profit",
-      reasoning: "Category is discrete and categorical, making a bar comparison ideal for ranking segment contribution.",
-    },
-    {
-      type: "pie_chart",
-      title: "Regional Sales Distribution",
-      column: "Region",
-      reasoning: "Shows the relative market share distribution between North America and European territories.",
-    },
-    {
-      type: "data_table",
-      title: "Granular Performance Records",
-      columns: ["Month", "Category", "Region", "Revenue", "Expenses", "Profit", "UnitsSold"],
-      reasoning: "Provides line-item auditability so operators can inspect raw financial metrics directly.",
-    },
-  ],
-};
+import { parseAndAnalyzeCSV } from "@/lib/csv-analyzer";
+import { CSVAnalysisResult, DashboardSpec } from "@/lib/types";
+import { GenerateDashboardResponse } from "./api/generate-dashboard/route";
+import {
+  Sparkles,
+  LayoutDashboard,
+  AlertTriangle,
+  RotateCcw,
+  Layers,
+  CheckCircle2,
+  Cpu,
+} from "lucide-react";
 
 export default function Home() {
-  const [useEmptyData, setUseEmptyData] = useState(false);
+  // -------------------------------------------------------------
+  // Application State
+  // -------------------------------------------------------------
+  const [csvText, setCsvText] = useState<string>("");
+  const [activeFileName, setActiveFileName] = useState<string | null>(null);
+  const [parsedRows, setParsedRows] = useState<Record<string, any>[]>([]);
+  const [analysis, setAnalysis] = useState<CSVAnalysisResult | null>(null);
 
-  const activeData = useEmptyData ? [] : MOCK_SALES_DATA;
+  const [userPrompt, setUserPrompt] = useState<string>("");
+  const [pipelineStage, setPipelineStage] = useState<PipelineStage>("idle");
+  const [statusMessage, setStatusMessage] = useState<string>("");
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const [dashboardSpec, setDashboardSpec] = useState<DashboardSpec | null>(null);
+  const [genMeta, setGenMeta] = useState<{
+    source: "gemini" | "retry" | "fallback";
+    attempts: number;
+  } | null>(null);
+
+  const dashboardRef = useRef<HTMLDivElement>(null);
+
+  // -------------------------------------------------------------
+  // Pipeline Step 1 & 2: CSV Upload & Analysis
+  // -------------------------------------------------------------
+  const handleCsvLoaded = (text: string, fileName: string) => {
+    setErrorMessage(null);
+    setPipelineStage("analyzing");
+    setStatusMessage("Ingesting dataset and profiling column types...");
+
+    try {
+      // 1. Analyze schema
+      const analysisResult = parseAndAnalyzeCSV(text);
+      if (analysisResult.columns.length === 0 || analysisResult.totalRows === 0) {
+        throw new Error("The uploaded CSV appears to be empty or missing headers.");
+      }
+
+      // 2. Parse full dataset rows for live widget rendering
+      const parsed = Papa.parse<Record<string, any>>(text, {
+        header: true,
+        dynamicTyping: true,
+        skipEmptyLines: "greedy",
+        transformHeader: (h) => h.trim(),
+      });
+
+      setCsvText(text);
+      setActiveFileName(fileName);
+      setAnalysis(analysisResult);
+      setParsedRows(parsed.data || []);
+
+      // If no dashboard exists yet, clear old spec
+      setDashboardSpec(null);
+      setGenMeta(null);
+      setPipelineStage("idle");
+      setStatusMessage("");
+    } catch (err: any) {
+      console.error("CSV Parsing Error:", err);
+      setErrorMessage(err.message || "Failed to analyze CSV file.");
+      setPipelineStage("error");
+    }
+  };
+
+  // -------------------------------------------------------------
+  // Pipeline Step 3 to 6: Generate Dashboard Orchestration
+  // -------------------------------------------------------------
+  const handleGenerateDashboard = async () => {
+    if (!analysis || !csvText) {
+      setErrorMessage("Please upload or select a CSV dataset first.");
+      return;
+    }
+
+    setErrorMessage(null);
+    setPipelineStage("generating");
+    setStatusMessage("Synthesizing executive dashboard layout with Gemini 3.5...");
+
+    try {
+      // Step 3 & 4: Call /api/generate-dashboard
+      const res = await fetch("/api/generate-dashboard", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt: userPrompt,
+          analysis,
+          csvData: csvText,
+        }),
+      });
+
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || `Server responded with status ${res.status}`);
+      }
+
+      const data: GenerateDashboardResponse = await res.json();
+
+      setPipelineStage("validating");
+      setStatusMessage("Verifying schema constraints and widget fidelity...");
+
+      // Small delay for smooth visual transition
+      await new Promise((resolve) => setTimeout(resolve, 300));
+
+      setPipelineStage("rendering");
+      setStatusMessage("Assembling responsive interactive charts & metrics...");
+
+      setDashboardSpec(data.spec);
+      setGenMeta({
+        source: data.source,
+        attempts: data.attempts,
+      });
+
+      setPipelineStage("complete");
+      setStatusMessage("");
+
+      // Smooth scroll down to dashboard
+      setTimeout(() => {
+        dashboardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }, 150);
+    } catch (err: any) {
+      console.error("Generation API Error:", err);
+      setErrorMessage(err.message || "Failed to generate dashboard.");
+      setPipelineStage("error");
+    }
+  };
+
+  // Reset entire state
+  const handleReset = () => {
+    setCsvText("");
+    setActiveFileName(null);
+    setParsedRows([]);
+    setAnalysis(null);
+    setUserPrompt("");
+    setPipelineStage("idle");
+    setStatusMessage("");
+    setErrorMessage(null);
+    setDashboardSpec(null);
+    setGenMeta(null);
+  };
+
+  // Reset just the prompt/spec to create another dashboard on same dataset
+  const handleNewQuery = () => {
+    setDashboardSpec(null);
+    setGenMeta(null);
+    setPipelineStage("idle");
+    setStatusMessage("");
+  };
 
   return (
-    <main className="min-h-screen bg-[#090d16] text-slate-100 p-6 md:p-10">
-      <div className="max-w-6xl mx-auto space-y-8">
-        {/* Phase 3 Visual Verification Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-5 rounded-xl bg-slate-900/60 border border-slate-800">
+    <main className="min-h-screen bg-[#090d16] text-slate-100 selection:bg-blue-500/30">
+      {/* Top Background Glow */}
+      <div className="fixed inset-0 pointer-events-none bg-[radial-gradient(ellipse_80%_40%_at_50%_-20%,rgba(59,130,246,0.15),rgba(255,255,255,0))]" />
+
+      <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-8">
+        {/* =========================================================
+            1. HEADER & BRAND BAR
+           ========================================================= */}
+        <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800/80">
           <div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-semibold uppercase tracking-wider mb-2">
-              Phase 3: Widget Library Visual Verification
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-500/10 border border-blue-500/30 text-blue-400 text-xs font-bold uppercase tracking-wider mb-2.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              Generative UI Engine • Multi-Phase MVP
             </div>
-            <h1 className="text-xl sm:text-2xl font-extrabold text-white">
-              Self-Contained Pre-built Widgets Test Harness
+            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+              Adaptive Executive Analytics
             </h1>
-            <p className="text-xs sm:text-sm text-slate-400 mt-1">
-              Visualizing all 5 widgets (Line Chart, Bar Chart, Pie Chart, Metric Card, Data Table) with static mock data.
+            <p className="text-sm text-slate-400 mt-1 max-w-2xl">
+              Turn raw tabular data into tailored, validated executive dashboards with Google Gemini 3.5 structured outputs.
             </p>
           </div>
 
-          {/* Test Control Buttons */}
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-3 self-start md:self-auto">
+            <div className="flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-slate-900/90 border border-slate-800 shadow-sm text-xs font-semibold text-slate-300">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <Cpu className="w-3.5 h-3.5 text-blue-400" />
+              Gemini 3.5 Engine Ready
+            </div>
+
+            {analysis && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800/60 text-slate-300 border border-slate-700/60 hover:bg-slate-700/60 hover:text-white transition-all text-xs font-medium"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Error Notification Banner */}
+        {errorMessage && (
+          <div className="flex items-start justify-between gap-3 p-4 rounded-xl bg-red-950/40 border border-red-500/40 text-red-200 animate-in fade-in">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-red-300">
+                  Execution Notice
+                </h4>
+                <p className="text-xs text-red-200/90 mt-0.5">{errorMessage}</p>
+              </div>
+            </div>
             <button
-              onClick={() => setUseEmptyData(!useEmptyData)}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold border transition-all ${
-                useEmptyData
-                  ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                  : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
-              }`}
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-xs text-red-400 hover:text-red-200 font-bold px-2"
             >
-              {useEmptyData ? "Switch to Real Mock Data" : "Test Empty State Resilience"}
+              Dismiss
             </button>
           </div>
+        )}
+
+        {/* =========================================================
+            2. DATASET INGESTION & UPLOAD ZONE
+           ========================================================= */}
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-400" />
+              Step 1: Ingest Tabular Dataset
+            </h2>
+            {activeFileName && (
+              <span className="text-xs text-emerald-400 font-semibold flex items-center gap-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Dataset Loaded
+              </span>
+            )}
+          </div>
+
+          <CsvUploader
+            onCsvLoaded={handleCsvLoaded}
+            isLoading={pipelineStage === "analyzing" || pipelineStage === "generating"}
+            activeFileName={activeFileName}
+            totalRows={parsedRows.length}
+          />
+        </section>
+
+        {/* =========================================================
+            3. SCHEMA VIEWER & PROMPT INPUT (When CSV Loaded)
+           ========================================================= */}
+        {analysis && (
+          <section className="space-y-6 animate-in fade-in slide-in-from-bottom-3 duration-200">
+            {/* Classified Schema Profile */}
+            <DatasetSchemaViewer
+              analysis={analysis}
+              sampleRows={parsedRows.slice(0, 10)}
+            />
+
+            {/* Prompt Input Section */}
+            <div className="rounded-2xl bg-slate-900/40 border border-slate-800/80 p-5 sm:p-6 space-y-4">
+              <PromptInput
+                prompt={userPrompt}
+                onChange={setUserPrompt}
+                onGenerate={handleGenerateDashboard}
+                isGenerating={pipelineStage === "generating" || pipelineStage === "validating" || pipelineStage === "rendering"}
+              />
+            </div>
+          </section>
+        )}
+
+        {/* =========================================================
+            4. PROGRESSIVE PIPELINE STATUS INDICATOR
+           ========================================================= */}
+        <PipelineStatusIndicator
+          stage={pipelineStage}
+          message={statusMessage}
+          source={genMeta?.source}
+          attempts={genMeta?.attempts}
+        />
+
+        {/* =========================================================
+            5. RENDERED DASHBOARD VIEW
+           ========================================================= */}
+        <div ref={dashboardRef}>
+          {dashboardSpec && parsedRows.length > 0 && (
+            <section className="pt-4 animate-in fade-in slide-in-from-bottom-4 duration-300">
+              <DashboardRenderer
+                spec={dashboardSpec}
+                data={parsedRows}
+                source={genMeta?.source}
+                attempts={genMeta?.attempts}
+                onNewQuery={handleNewQuery}
+              />
+            </section>
+          )}
         </div>
 
-        {/* Dashboard Renderer View */}
-        <DashboardRenderer spec={MOCK_DASHBOARD_SPEC} data={activeData} />
+        {/* Empty State / Welcome Guide */}
+        {!analysis && (
+          <div className="rounded-2xl bg-slate-900/20 border border-slate-800/60 p-8 sm:p-12 text-center max-w-2xl mx-auto space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-blue-500/10 text-blue-400 mx-auto flex items-center justify-center border border-blue-500/20">
+              <LayoutDashboard className="w-6 h-6" />
+            </div>
+            <h3 className="text-lg font-bold text-white">
+              Ready to generate your first adaptive dashboard
+            </h3>
+            <p className="text-xs text-slate-400 leading-relaxed max-w-lg mx-auto">
+              Select one of the sample fixtures above or upload your own CSV file. The engine will inspect column classifications, apply structured LLM schema constraints, and assemble interactive widgets.
+            </p>
+          </div>
+        )}
       </div>
     </main>
   );

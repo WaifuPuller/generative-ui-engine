@@ -287,8 +287,9 @@ export function validateDashboardSpec(
           }
         }
 
-        // aggregation
-        if (!VALID_AGGREGATIONS.includes(widget.aggregation)) {
+        // aggregation (defaults to "sum" if omitted)
+        const effectiveAgg = widget.aggregation || "sum";
+        if (!VALID_AGGREGATIONS.includes(effectiveAgg)) {
           errors.push({
             code: "INVALID_AGGREGATION",
             message: `MetricCardWidget at index ${idx} has invalid aggregation '${widget.aggregation}'. Must be one of: ${VALID_AGGREGATIONS.join(", ")}.`,

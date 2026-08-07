@@ -29,14 +29,15 @@ ${samplePreview}
 "${userPrompt && userPrompt.trim() !== "" ? userPrompt.trim() : "Create an executive dashboard providing top-line metrics and trends."}"
 
 ### STRICT SPECIFICATION RULES (CRITICAL)
-1. WIDGET COUNT: You MUST return between 1 and 5 widgets (minimum: 1, maximum: 5).
-2. FIXED VOCABULARY: You may ONLY use these 5 exact widget types:
-   - "line_chart": Requires 'x_column' (temporal/date) and 'y_column' (MUST be numeric).
-   - "bar_chart": Requires 'x_column' (categorical) and 'y_column' (MUST be numeric).
-   - "pie_chart": Requires 'column' (categorical/discrete distribution).
-   - "metric_card": Requires 'column' (MUST be numeric unless aggregation is 'count') and 'aggregation' ('sum' | 'avg' | 'count' | 'max' | 'min').
-   - "data_table": Requires 'columns' (non-empty array of valid column names).
-3. COLUMN FIDELITY: Every column name referenced in any widget MUST EXACTLY match one of the available columns: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Do NOT invent or abbreviate column names.
+1. WIDGET COUNT: You MUST return between 1 and 5 widgets (minimum: 1, maximum: 5). EXACTLY 3, 4, or 5 widgets.
+2. FIXED VOCABULARY & MANDATORY PROPERTIES:
+   - "line_chart": Requires 'title', 'reasoning', 'x_column' (date/temporal column), 'y_column' (numeric column).
+   - "bar_chart": Requires 'title', 'reasoning', 'x_column' (categorical column), 'y_column' (numeric column).
+   - "pie_chart": Requires 'title', 'reasoning', 'column' (categorical column).
+   - "metric_card": Requires 'title', 'reasoning', 'column' (numeric column), 'aggregation' ("sum" | "avg" | "count" | "max" | "min").
+     * CRITICAL: 'aggregation' MUST NOT be omitted for metric_card. For example: { "type": "metric_card", "title": "Total Revenue", "reasoning": "Executive revenue KPI", "column": "Revenue", "aggregation": "sum" }
+   - "data_table": Requires 'title', 'reasoning', 'columns' (non-empty array of valid column names).
+3. COLUMN FIDELITY: Every column name referenced in any widget MUST EXACTLY match one of the available columns: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Do NOT invent, append, or modify column names.
 4. EXPLAINABILITY: Every widget MUST include a non-empty 1-sentence 'reasoning' explaining why this widget type and columns were chosen to fulfill the user's request.
 5. COHESION: Prefer a balanced executive layout, such as 1-2 Metric Cards for high-level KPIs, 1-2 Charts for trends and distribution, and 1 Data Table for auditability.`;
 }
@@ -62,25 +63,34 @@ export function buildRetryPrompt(
     })
     .join("\n");
 
-  const columnList = analysis.columns.map((c) => `"${c}" (${analysis.columnTypes[c]})`).join(", ");
+  const columnDescriptions = analysis.columns
+    .map((col) => `  - "${col}" (type: ${analysis.columnTypes[col] || "categorical"})`)
+    .join("\n");
 
-  return `Your previous dashboard specification failed server-side validation with ${errors.length} error(s).
+  return `You are an expert Executive Dashboard Architect.
+Your previous dashboard specification failed server-side validation with ${errors.length} error(s).
+
+### PREVIOUS FAILED SPECIFICATION:
+${JSON.stringify(failedSpec, null, 2)}
 
 ### VALIDATION ERRORS DETECTED:
 ${formattedErrors}
 
-### VALID DATASET COLUMNS:
-Available Columns: [${columnList}]
+### VALID DATASET COLUMNS AND TYPES:
+${columnDescriptions}
 
-### INSTRUCTIONS FOR CORRECTION:
+### STRICT CORRECTION RULES (CRITICAL):
 1. Fix all validation errors listed above.
-2. Ensure all referenced column names EXACTLY match one of the valid columns.
-3. Ensure all line_chart and bar_chart y_columns are numeric columns.
-4. Ensure all metric_card columns are numeric columns (unless aggregation is 'count').
-5. Ensure the dashboard contains between 1 and 5 widgets.
-6. Provide a valid 'title' and 1-sentence 'reasoning' for every widget.
+2. Every column name referenced in any widget MUST EXACTLY match one of the valid column names: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Do NOT invent or modify column names.
+3. For "line_chart": 'x_column' MUST be date/temporal, 'y_column' MUST be numeric.
+4. For "bar_chart": 'x_column' MUST be categorical, 'y_column' MUST be numeric.
+5. For "pie_chart": 'column' MUST be categorical.
+6. For "metric_card": 'column' MUST be numeric (unless aggregation is 'count') AND 'aggregation' is MANDATORY (must be one of: "sum", "avg", "count", "max", "min"). You MUST include 'aggregation' on every metric_card (e.g. "aggregation": "sum").
+7. For "data_table": 'columns' MUST be a non-empty array of valid column names.
+8. Every widget MUST have a 'title' and 1-sentence 'reasoning'.
+9. Return between 1 and 5 widgets. Do NOT return more than 5 widgets.
 
-Original User Request: "${originalUserPrompt || "Executive Dashboard"}"
+Original User Request: "${originalUserPrompt || "Create an executive dashboard."}"
 
 Generate the complete, corrected dashboard JSON specification now.`;
 }

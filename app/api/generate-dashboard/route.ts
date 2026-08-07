@@ -69,7 +69,7 @@ export async function POST(req: Request) {
 
   try {
     const response = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash",
       contents: initialPrompt,
       config: {
         responseMimeType: "application/json",
@@ -107,7 +107,8 @@ export async function POST(req: Request) {
   // STEP 3: Single Structured Retry Loop
   // -------------------------------------------------------------
   console.warn(
-    `[GenerateDashboard API] Initial spec failed validation with ${initialValidation.errors.length} error(s). Initiating single retry...`
+    `[GenerateDashboard API] Initial spec failed validation with ${initialValidation.errors.length} error(s):`,
+    initialValidation.errors
   );
 
   const retryPrompt = buildRetryPrompt(
@@ -120,7 +121,7 @@ export async function POST(req: Request) {
   let retrySpec: any = null;
   try {
     const retryResponse = await ai.models.generateContent({
-      model: "gemini-2.5-flash",
+      model: "gemini-3.5-flash",
       contents: retryPrompt,
       config: {
         responseMimeType: "application/json",
