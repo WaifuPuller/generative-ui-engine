@@ -64,6 +64,50 @@ export interface DashboardSpec {
   widgets: WidgetSpec[];
 }
 
+/**
+ * A single column declared by the dataset synthesizer.
+ * NOTE: `type` is the model's *intent* only. Authoritative column types are always
+ * re-derived by parseAndAnalyzeCSV() so synthesized data is classified by exactly
+ * the same heuristics as an uploaded file.
+ */
+export interface SyntheticColumn {
+  name: string;
+  type: ColumnType;
+}
+
+/**
+ * Raw synthesized dataset as returned by Gemini.
+ * Rows are a string matrix (not objects) because a response_schema cannot express
+ * an object with dynamic, dataset-dependent keys. Values are positional, aligned
+ * to `columns` order.
+ */
+export interface SyntheticDataset {
+  datasetTitle: string;
+  domain: string;
+  columns: SyntheticColumn[];
+  rows: string[][];
+}
+
+export type DatasetValidationErrorCode =
+  | "INVALID_DATASET_STRUCTURE"
+  | "EMPTY_COLUMN_LIST"
+  | "DUPLICATE_COLUMN"
+  | "INSUFFICIENT_ROWS"
+  | "ROW_WIDTH_MISMATCH"
+  | "NO_NUMERIC_COLUMN";
+
+export interface DatasetValidationError {
+  code: DatasetValidationErrorCode;
+  message: string;
+  rowIndex?: number;
+  field?: string;
+}
+
+export interface DatasetValidationResult {
+  valid: boolean;
+  errors: DatasetValidationError[];
+}
+
 export type ValidationErrorCode =
   | "INVALID_DASHBOARD_STRUCTURE"
   | "INVALID_WIDGET_COUNT"

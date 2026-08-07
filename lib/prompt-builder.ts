@@ -1,4 +1,76 @@
-import { CSVAnalysisResult, ValidationError } from "./types";
+import { CSVAnalysisResult, DatasetValidationError, ValidationError } from "./types";
+
+/**
+ * Constructs the prompt for dataset synthesis: used when the user describes what they
+ * want to track but has not uploaded any file. Gemini invents a realistic dataset, which
+ * then flows through the standard analyze -> generate -> validate pipeline unchanged.
+ */
+export function buildSynthesisPrompt(userPrompt: string): string {
+  const request =
+    userPrompt && userPrompt.trim() !== ""
+      ? userPrompt.trim()
+      : "Create a general executive business performance dataset.";
+
+  return `You are a Senior Data Architect who designs realistic sample datasets for executive analytics.
+
+The user asked for a dashboard but provided NO data file. Your job is to invent the underlying dataset that such a dashboard would be built from — NOT the dashboard itself.
+
+### USER REQUEST
+"${request}"
+
+### YOUR TASK
+Design a realistic, internally consistent tabular dataset that a real company in this domain would actually have.
+
+### STRICT RULES (CRITICAL)
+1. COLUMN COUNT: Between 4 and 8 columns.
+2. COLUMN MIX (MANDATORY): You MUST include
+   - at least ONE date column,
+   - at least TWO numeric columns,
+   - at least ONE categorical column.
+   Without this mix the dashboard cannot render trends, comparisons, and KPIs.
+3. ROW COUNT: Between 24 and 36 rows. Fewer rows makes charts look empty.
+4. POSITIONAL VALUES: Each row is an array of strings aligned to the 'columns' order. Every row MUST contain EXACTLY one value per column — no more, no fewer.
+5. DATE FORMAT: Use ISO format only — "YYYY-MM-DD" or "YYYY-MM". Sort rows chronologically, oldest first.
+6. NUMERIC FORMAT: Plain numbers only, e.g. "48200" or "12.4". Do NOT include currency symbols, thousands separators, percent signs, or units.
+7. NO EMPTY VALUES: Every cell must be populated. Never emit "", "N/A", "null", or "-".
+8. REALISM: Values must tell a believable story with genuine variation — growth, seasonality, or decline as the domain warrants. Do NOT emit flat, round, or obviously synthetic sequences like 100, 200, 300. Real business data is uneven.
+9. CONSISTENCY: Derived columns must actually reconcile. If you include Revenue, Expenses, and Profit, then Profit MUST equal Revenue minus Expenses on every single row.
+10. CATEGORICAL CARDINALITY: Keep categorical columns to 3-6 distinct values so pie and bar charts stay readable.
+
+Design the dataset now.`;
+}
+
+/**
+ * Retry prompt for dataset synthesis, built from structured dataset validation errors.
+ */
+export function buildSynthesisRetryPrompt(
+  userPrompt: string,
+  errors: DatasetValidationError[]
+): string {
+  const formatted = errors
+    .map((e, i) => {
+      const loc = e.rowIndex !== undefined ? ` (row ${e.rowIndex})` : e.field ? ` (field: "${e.field}")` : "";
+      return `${i + 1}. [${e.code}]${loc} ${e.message}`;
+    })
+    .join("\n");
+
+  return `Your previous dataset failed structural validation with ${errors.length} error(s).
+
+### VALIDATION ERRORS
+${formatted}
+
+### CORRECTION RULES
+1. Fix every error listed above.
+2. Every row MUST contain EXACTLY one value per column, positionally aligned to 'columns'.
+3. Include at least one date column, at least two numeric columns, and at least one categorical column.
+4. Emit between 24 and 36 rows.
+5. Numeric cells must be plain numbers with no symbols, separators, or units.
+6. No empty, "N/A", or placeholder cells.
+
+Original user request: "${userPrompt || "Create a general executive business dataset."}"
+
+Generate the complete, corrected dataset now.`;
+}
 
 /**
  * Constructs the primary prompt for Gemini incorporating dataset metadata,
@@ -29,7 +101,7 @@ ${samplePreview}
 "${userPrompt && userPrompt.trim() !== "" ? userPrompt.trim() : "Create an executive dashboard providing top-line metrics and trends."}"
 
 ### STRICT SPECIFICATION RULES (CRITICAL)
-1. WIDGET COUNT: You MUST return between 1 and 5 widgets (minimum: 1, maximum: 5). EXACTLY 3, 4, or 5 widgets.
+1. WIDGET COUNT: Return EXACTLY 4 or 5 widgets. Never more than 5. Fewer than 4 produces a sparse, unusable dashboard.
 2. FIXED VOCABULARY & MANDATORY PROPERTIES:
    - "line_chart": Requires 'title', 'reasoning', 'x_column' (date/temporal column), 'y_column' (numeric column).
    - "bar_chart": Requires 'title', 'reasoning', 'x_column' (categorical column), 'y_column' (numeric column).
@@ -38,13 +110,26 @@ ${samplePreview}
      * CRITICAL: 'aggregation' MUST NOT be omitted for metric_card. For example: { "type": "metric_card", "title": "Total Revenue", "reasoning": "Executive revenue KPI", "column": "Revenue", "aggregation": "sum" }
    - "data_table": Requires 'title', 'reasoning', 'columns' (non-empty array of valid column names).
 3. COLUMN FIDELITY: Every column name referenced in any widget MUST EXACTLY match one of the available columns: [${analysis.columns.map((c) => `"${c}"`).join(", ")}]. Do NOT invent, append, or modify column names.
-4. SEMANTIC AGGREGATIONS & TITLE CONSISTENCY (CRITICAL):
-   - For columns representing rates, percentages, averages, ratios, margins, conversions, or churn (for example, column names containing 'rate', 'percent', 'percentage', 'avg', 'average', '%', 'ratio', 'margin', 'conversion', 'churn'), PREFER 'aggregation': "avg" rather than "sum" unless the user explicitly requests cumulative totals. Summing rate or percentage metrics across rows is mathematically invalid.
-   - Widget titles MUST accurately reflect the chosen aggregation (e.g. "Average Customer Churn Rate" for avg, "Total Revenue" for sum, "Maximum Active Users" for max).
-   - NEVER generate a title such as "Average X" if the aggregation is "sum".
-   - The title, aggregation, reasoning, and displayed value must remain semantically consistent.
+4. TITLE / AGGREGATION AGREEMENT (metric_card only — top cause of rejected specs):
+   A title's leading word dictates its 'aggregation'. Always emit 'aggregation' explicitly.
+     "Total"/"Gross"/"Overall" -> "sum"   |   "Average"/"Avg"/"Mean" -> "avg"
+     "Maximum"/"Peak"/"Highest" -> "max"  |   "Minimum"/"Lowest" -> "min"
+     "Number of"/"Count of" -> "count"
+     ✗ { "title": "Average Monthly Net Burn", "aggregation": "sum" }  ← contradiction, rejected
+     ✓ { "title": "Average Monthly Net Burn", "aggregation": "avg" }
+   Any per-period figure ("Average Monthly Burn", "Average Order Value") is ALWAYS "avg".
+   Rate/percentage/ratio/margin/conversion/churn columns MUST use "avg" — summing them is
+   mathematically invalid.
 5. EXPLAINABILITY: Every widget MUST include a non-empty 1-sentence 'reasoning' explaining why this widget type and columns were chosen to fulfill the user's request.
-6. COHESION: Prefer a balanced executive layout, such as 1-2 Metric Cards for high-level KPIs, 1-2 Charts for trends and distribution, and 1 Data Table for auditability.`;
+6. COHESION & VARIETY (MANDATORY LAYOUT SHAPE):
+   Build a balanced executive layout using DIFFERENT widget types. A strong dashboard is:
+     - 1-2 metric_card widgets covering DISTINCT headline KPIs (different columns),
+     - 1 line_chart showing the primary metric trending over the date column,
+     - 1 bar_chart or pie_chart breaking a metric down by a categorical column,
+     - 1 data_table for row-level auditability.
+   NEVER emit two widgets with the same type AND the same column(s) — duplicated widgets
+   waste the 5-widget budget and make the dashboard look broken. Each widget must answer a
+   DIFFERENT question about the data.`;
 }
 
 /**
@@ -72,6 +157,33 @@ export function buildRetryPrompt(
     .map((col) => `  - "${col}" (type: ${analysis.columnTypes[col] || "categorical"})`)
     .join("\n");
 
+  // Title/aggregation mismatches are the most common rejection and the least likely to be
+  // fixed by restating the general rule, so emit a concrete per-widget repair instruction
+  // naming the exact offending title and both acceptable resolutions.
+  const mismatchErrors = errors.filter((e) => e.code === "TITLE_AGGREGATION_MISMATCH");
+  const mismatchBlock =
+    mismatchErrors.length === 0
+      ? ""
+      : `
+
+### MANDATORY TARGETED REPAIRS (TITLE / AGGREGATION CONTRADICTIONS)
+You wrote a title beginning with "Average"/"Avg" while setting 'aggregation' to "sum". That is a
+direct contradiction and is the reason this specification was rejected.
+
+For EACH widget listed below, you MUST apply option A or option B — do NOT resubmit it unchanged:
+${mismatchErrors
+  .map((e) => {
+    const idx = e.widgetIndex !== undefined ? e.widgetIndex : "?";
+    const title = (failedSpec?.widgets?.[e.widgetIndex as number]?.title as string) || "(unknown title)";
+    return `  • Widget #${idx} — title "${title}"
+      Option A (usually correct): keep the title, change "aggregation" to "avg".
+      Option B: keep "aggregation": "sum", and rewrite the title to begin with "Total".`;
+  })
+  .join("\n")}
+
+If the metric is conceptually a per-period or per-unit figure — an average monthly burn, an
+average order value, a mean spend — then option A is correct. Choose "avg".`;
+
   return `You are an expert Executive Dashboard Architect.
 Your previous dashboard specification failed server-side validation with ${errors.length} error(s).
 
@@ -80,6 +192,7 @@ ${JSON.stringify(failedSpec, null, 2)}
 
 ### VALIDATION ERRORS DETECTED:
 ${formattedErrors}
+${mismatchBlock}
 
 ### VALID DATASET COLUMNS AND TYPES:
 ${columnDescriptions}

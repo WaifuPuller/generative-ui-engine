@@ -8,13 +8,24 @@ interface PromptInputProps {
   onGenerate: () => void;
   isGenerating: boolean;
   disabled?: boolean;
+  /** True once a dataset exists (uploaded or synthesized) — changes the copy and suggestions. */
+  hasDataset?: boolean;
 }
 
-const DEFAULT_SUGGESTIONS = [
+/** Shown when a dataset is loaded: the prompt shapes widgets over known columns. */
+const DATASET_SUGGESTIONS = [
   "Show executive revenue trends and category performance.",
   "Summarize key business KPIs and historical progression.",
   "Compare product categories and highlight top volume drivers.",
   "Give me an executive dashboard with high-level metrics and details.",
+];
+
+/** Shown with no dataset: the prompt has to imply an entire domain, not just a layout. */
+const COLD_START_SUGGESTIONS = [
+  "Set up a dashboard to track my startup's burn rate.",
+  "Track warehouse inventory levels, stock alerts, and suppliers.",
+  "Monitor patient admissions and bed occupancy by department.",
+  "Show delivery fleet utilisation and fuel cost per route.",
 ];
 
 export default function PromptInput({
@@ -23,7 +34,9 @@ export default function PromptInput({
   onGenerate,
   isGenerating,
   disabled = false,
+  hasDataset = false,
 }: PromptInputProps) {
+  const suggestions = hasDataset ? DATASET_SUGGESTIONS : COLD_START_SUGGESTIONS;
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
@@ -52,7 +65,11 @@ export default function PromptInput({
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
           disabled={disabled || isGenerating}
-          placeholder="e.g. 'Show me revenue trends over time, compare profit by category, and highlight total earnings with key KPIs...'"
+          placeholder={
+            hasDataset
+              ? "e.g. 'Show me revenue trends over time, compare profit by category, and highlight total earnings with key KPIs...'"
+              : "e.g. 'Set up a dashboard to track my startup's burn rate' — no file needed, the engine will design the data too..."
+          }
           className="w-full bg-transparent px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none resize-none leading-relaxed"
         />
 
@@ -96,7 +113,7 @@ export default function PromptInput({
               ) : (
                 <>
                   <Sparkles className="w-3.5 h-3.5" />
-                  Generate Dashboard
+                  {hasDataset ? "Generate Dashboard" : "Design & Generate"}
                   <ArrowRight className="w-3.5 h-3.5 opacity-80" />
                 </>
               )}
@@ -107,9 +124,11 @@ export default function PromptInput({
 
       {/* Suggested Prompt Chips */}
       <div className="space-y-1.5 pt-1">
-        <span className="text-[11px] text-slate-400 font-medium">Quick Prompt Suggestions:</span>
+        <span className="text-[11px] text-slate-400 font-medium">
+          {hasDataset ? "Quick Prompt Suggestions:" : "No data? Try one of these:"}
+        </span>
         <div className="flex flex-wrap gap-2">
-          {DEFAULT_SUGGESTIONS.map((s, idx) => (
+          {suggestions.map((s, idx) => (
             <button
               key={idx}
               type="button"

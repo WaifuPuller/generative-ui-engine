@@ -8,7 +8,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test:unit": "npx tsx scripts/test-aggregations.ts && npx tsx scripts/test-analyzer.ts && npx tsx scripts/test-validator-and-fallback.ts",
+    "test:unit": "npx tsx scripts/test-aggregations.ts && npx tsx scripts/test-analyzer.ts && npx tsx scripts/test-validator-and-fallback.ts && npx tsx scripts/test-normalizer.ts && npx tsx scripts/test-synthesis.ts",
+    "test:synthesis": "npx tsx scripts/test-synthesis.ts",
+    "verify:model": "npx tsx scripts/verify-model.ts",
+    "test:live": "npx tsx scripts/test-live-synthesis.ts",
     "test:e2e": "npx tsx scripts/test-phase6-e2e.ts"
   },
   "dependencies": {

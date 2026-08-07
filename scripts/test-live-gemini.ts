@@ -8,6 +8,7 @@ import { buildRetryPrompt, buildSystemPrompt } from "../lib/prompt-builder";
 import { validateDashboardSpec } from "../lib/server/validator";
 import { generateDeterministicFallback } from "../lib/server/fallback";
 import { POST } from "../app/api/generate-dashboard/route";
+import { GEMINI_MODEL } from "../lib/server/gemini-client";
 
 // Load .env.local and environment configuration
 loadEnvConfig(process.cwd());
@@ -59,9 +60,9 @@ async function runLiveVerification() {
 
   // 1.2 Call live Gemini model
   const ai = new GoogleGenAI({ apiKey });
-  console.log("  Calling Gemini (gemini-2.5-flash) with structured schema...");
+  console.log(`  Calling Gemini (${GEMINI_MODEL}) with structured schema...`);
   const liveRes = await ai.models.generateContent({
-    model: "gemini-3.5-flash",
+    model: GEMINI_MODEL,
     contents: promptText,
     config: {
       responseMimeType: "application/json",
@@ -153,7 +154,7 @@ async function runLiveVerification() {
   await sleep(2000);
   console.log("  Sending structured retry prompt to live Gemini for self-correction...");
   const retryRes = await ai.models.generateContent({
-    model: "gemini-3.5-flash",
+    model: GEMINI_MODEL,
     contents: retryPrompt,
     config: {
       responseMimeType: "application/json",
